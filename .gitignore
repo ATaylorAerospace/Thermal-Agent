@@ -7,6 +7,9 @@ __pycache__/
 dist/
 build/
 
+# Web app (React + Vite)
+node_modules/
+
 # Virtual environments
 venv/
 .venv/
