@@ -6,7 +6,9 @@
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![AWS Bedrock](https://img.shields.io/badge/AWS-Bedrock%20Agent-FF9900?logo=amazonaws&logoColor=white)](https://aws.amazon.com/bedrock/)
 [![HuggingFace Dataset — 40K rows](https://img.shields.io/badge/HuggingFace-40K%20rows-FFD21E?logo=huggingface&logoColor=black)](https://huggingface.co/datasets/Taylor658/deep-space-optical-chip-thermal-dataset)
-[![Streamlit](https://img.shields.io/badge/Streamlit-Demo-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
+[![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
+[![Vite](https://img.shields.io/badge/Vite-Web%20App-646CFF?logo=vite&logoColor=white)](https://vite.dev/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![XGBoost](https://img.shields.io/badge/XGBoost-Classifier-blue)](https://xgboost.readthedocs.io/)
 [![Open Weights — QLoRA + GGUF](https://img.shields.io/badge/Open%20Weights-QLoRA%20%2B%20GGUF-6f42c1)](https://github.com/ggerganov/llama.cpp)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-lightgrey.svg)](https://www.apache.org/licenses/LICENSE-2.0)
@@ -14,7 +16,7 @@
 
 > **A tool-using agent + physics simulator for recommending thermal mitigation strategies in deep space photonic instruments — runs on managed AWS Bedrock or a self-hosted, fine-tuned open-weight model**
 
-*Physics simulation · Agentic tool use · Scenario retrieval · XGBoost classification · QLoRA + GGUF open-weight fine-tuning · Streamlit demo*
+*Physics simulation · Agentic tool use · Scenario retrieval · XGBoost classification · QLoRA + GGUF open-weight fine-tuning · React + Vite web app*
 
 ---
 
@@ -42,8 +44,8 @@ This project pairs **deterministic physics** with an **agent that reasons over a
 | 🧠 **Open-Weight Backend** | Self-hosted Llama 3.3 / Qwen2.5 fine-tuned with QLoRA, served as GGUF | ✅ Live |
 | 📚 **Scenario Data Store** | Retrieves similar prior cases from the 40K-scenario knowledge base | ✅ Live |
 | 📊 **XGBoost Classifier** | Fast Passive / Active / Hybrid prediction with calibrated probabilities | ✅ Live |
-| 🖥️ **Streamlit App** | Interactive two-mode demo (physics + agentic advisor) | ✅ Live |
-| 🧪 **CI Pipeline** | Automated pytest across Python 3.10–3.13 on every push and PR | ✅ Live |
+| 🖥️ **React + Vite Web App** | Interactive two-mode app (physics + agentic advisor) served by a FastAPI API | ✅ Live |
+| 🧪 **CI Pipeline** | Automated pytest across Python 3.10–3.13 plus web app tests and build on every push and PR | ✅ Live |
 
 ### Knowledge vs. behavior — two different jobs
 
@@ -59,8 +61,13 @@ This project pairs **deterministic physics** with an **agent that reasons over a
 
 ```
                  ┌──────────────────────────────────────┐
-                 │        Streamlit Interactive App      │
-                 │   (Physics Simulator · Agentic Advisor)│
+                 │         React + Vite Web App         │
+                 │(Physics Simulator · Agentic Advisor) │
+                 └──────────────────────────────────────┘
+                                   │  /api
+                                   ▼
+                 ┌──────────────────────────────────────┐
+                 │        FastAPI  (src/api.py)         │
                  └──────────────────────────────────────┘
                                    │
                                    ▼
@@ -96,7 +103,7 @@ This project pairs **deterministic physics** with an **agent that reasons over a
             └──────────────┘ └──────────────┘ └──────────────────┘
 ```
 
-The agent runs a **tool-use loop**: the model requests a tool, the `ToolDispatcher` executes it against the simulator, classifier, or data store, the result is fed back, and the loop repeats until the model returns a final recommendation. The **model backend is pluggable** — the same loop runs against managed Bedrock or a self-hosted fine-tuned open-weight model (the `LocalToolBackend` translates Bedrock Converse ↔ OpenAI tool-calling). The data store is likewise backend-agnostic — the local TF-IDF index can be swapped for **Amazon Bedrock Knowledge Bases** in production without changing the agent or tools.
+The **React + Vite web app** talks to a small **FastAPI** layer (`src/api.py`): the simulator endpoint calls the physics engine directly, and the advisor endpoint runs the agent. The agent runs a **tool-use loop**: the model requests a tool, the `ToolDispatcher` executes it against the simulator, classifier, or data store, the result is fed back, and the loop repeats until the model returns a final recommendation. The **model backend is pluggable** — the same loop runs against managed Bedrock or a self-hosted fine-tuned open-weight model (the `LocalToolBackend` translates Bedrock Converse ↔ OpenAI tool-calling). The data store is likewise backend-agnostic — the local TF-IDF index can be swapped for **Amazon Bedrock Knowledge Bases** in production without changing the agent or tools.
 
 ### Offline — open-weight fine-tuning pipeline (feeds the Local backend)
 
@@ -164,8 +171,20 @@ cp .env.example .env
 #   - XGBoost strategy classifier
 bash scripts/build_index.sh
 
-# Run the interactive app
-streamlit run app/streamlit_app.py
+# Start the API (terminal 1)
+uvicorn src.api:app --port 8500
+
+# Start the web app (terminal 2), then open http://localhost:5173
+cd app
+npm install
+npm run dev
+```
+
+The web app needs **Node.js 22+**. In development, Vite serves the UI with hot reload and proxies `/api` to the Python server. For a single-process deployment, build the UI once and let the API serve it:
+
+```bash
+cd app && npm run build && cd ..
+uvicorn src.api:app --port 8500     # UI + API at http://localhost:8500
 ```
 
 ---
@@ -284,7 +303,7 @@ local:
   base_url: http://localhost:8000/v1
 ```
 
-`ThermalAgent.from_config()` now routes through `LocalToolBackend` — the rest of the agent loop is unchanged, and the Streamlit app runs the local provider **without any AWS credentials**.
+`ThermalAgent.from_config()` now routes through `LocalToolBackend` — the rest of the agent loop is unchanged, and the web app runs the local provider **without any AWS credentials**.
 
 Deployments can also retarget the agent without editing YAML — environment variables (see [`.env.example`](.env.example)) override the config values:
 
@@ -304,9 +323,17 @@ Deployments can also retarget the agent without editing YAML — environment var
 Thermal-Agent/
 ├── .github/
 │   └── workflows/
-│       └── ci.yml                   # GitHub Actions CI — pytest on 3.10–3.13
-├── app/
-│   └── streamlit_app.py             # Interactive two-tab demo
+│       └── ci.yml                   # GitHub Actions CI — pytest on 3.10–3.13 + web app tests/build
+├── app/                             # React + Vite web app (TypeScript)
+│   ├── src/
+│   │   ├── components/              # Simulator, advisor, chart, and tool-call views
+│   │   ├── lib/                     # Formatting helpers + unit tests
+│   │   ├── api.ts                   # Typed client for the Python API
+│   │   ├── App.tsx                  # App shell and tab navigation
+│   │   └── styles.css               # Theme and layout
+│   ├── index.html
+│   ├── package.json
+│   └── vite.config.ts               # Dev server + /api proxy
 ├── config/
 │   ├── agent_config.yaml            # Agent provider, data store, classifier paths
 │   └── finetune_config.yaml         # QLoRA + GGUF fine-tuning settings
@@ -323,6 +350,7 @@ Thermal-Agent/
 ├── src/
 │   ├── __init__.py                  # Public API exports
 │   ├── agent.py                     # Tool-use agent (pluggable backend)
+│   ├── api.py                       # FastAPI endpoints for the web app
 │   ├── backends.py                  # Local open-weight (OpenAI-compatible) backend
 │   ├── tools.py                     # Tool specs + dispatcher
 │   ├── datastore.py                 # Scenario retrieval (knowledge store)
@@ -334,6 +362,7 @@ Thermal-Agent/
 ├── tests/
 │   ├── __init__.py                  # Test package init
 │   ├── test_agent.py                # Agent loop tests (mocked backend)
+│   ├── test_api.py                  # Web API tests (fake agent)
 │   ├── test_backends.py             # Local backend translation tests
 │   ├── test_tools.py                # Tool dispatch tests
 │   ├── test_datastore.py            # Data store retrieval tests
@@ -345,7 +374,7 @@ Thermal-Agent/
 ├── conftest.py                      # Pytest path configuration
 ├── CONTRIBUTING.md                  # Development setup & PR guidelines
 ├── README.md
-├── requirements.txt                 # Core dependencies (agent + tests)
+├── requirements.txt                 # Core dependencies (agent + API + tests)
 └── requirements-finetune.txt        # Heavy, optional fine-tuning dependencies
 ```
 
@@ -368,6 +397,9 @@ A tool-using agent that runs a reason-act loop — requesting tools, feeding res
 ### 🧠 Open-Weight Backend & Fine-Tuning (`src/backends.py`, `src/training_data.py`, `src/finetune.py`, `src/quantize.py`)
 `LocalToolBackend` runs a self-hosted, QLoRA-fine-tuned Llama 3.3 / Qwen2.5 model (exported to GGUF) behind an OpenAI-compatible endpoint, translating Bedrock Converse ↔ OpenAI tool-calling so it drops straight into the agent loop. The fine-tuning trio builds agentic SFT traces, runs 4-bit QLoRA, and merges + quantizes the adapter to GGUF.
 
+### 🖥️ Web App (`app/`, `src/api.py`)
+A React + Vite single-page app written in TypeScript, with the same two modes as before: a **Physics Simulator** (material, environment, and ΔT override, with a risk scale and a log-scale material comparison chart) and an **AI Thermal Advisor** (the agent's recommendation plus an expandable trace of every tool call, including the classifier's probability distribution). It talks to a FastAPI layer with three endpoints: `GET /api/meta` (option lists and reference data), `POST /api/simulate`, and `POST /api/advise`. The API also serves the built app from `app/dist`, so production needs only one process.
+
 ### 📊 Strategy Classifier (`src/strategy_classifier.py`)
 XGBoost classifier predicting **Passive / Active / Hybrid** strategies with calibrated probability estimates. Exposed as the `classify_strategy` tool and usable standalone.
 
@@ -383,9 +415,12 @@ pytest tests/ -v
 
 # Run a single suite
 pytest tests/test_agent.py -v
+
+# Web app: unit tests, then type-check and production build
+cd app && npm test && npm run build
 ```
 
-The agent tests use a scripted fake Bedrock client, so the full tool-use loop is exercised **without any AWS calls**.
+The agent tests use a scripted fake Bedrock client, and the API tests swap in a fake agent, so the full tool-use loop and every endpoint are exercised **without any AWS calls**.
 
 ---
 

@@ -29,4 +29,6 @@ echo "=== Step 2: Train strategy classifier ==="
 python src/strategy_classifier.py --save_path results/strategy_classifier.pkl
 
 echo "=== Done ==="
-echo "Run the app:  streamlit run app/streamlit_app.py"
+echo "Run the app:"
+echo "  API:      uvicorn src.api:app --port 8500"
+echo "  Web app:  cd app && npm install && npm run dev"

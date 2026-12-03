@@ -14,9 +14,12 @@ cd Thermal-Agent
 python -m venv venv
 source venv/bin/activate  # Windows: venv\Scripts\activate
 
-# Install dependencies (core: agent + tests)
+# Install dependencies (core: agent + API + tests)
 pip install -r requirements.txt
 pip install pytest
+
+# Install the web app's dependencies (Node.js 22+)
+cd app && npm install && cd ..
 
 # Optional: heavy open-weight fine-tuning stack (GPU host only)
 # pip install -r requirements-finetune.txt
@@ -42,11 +45,21 @@ pytest tests/test_simulator.py -v
 
 # Run only classifier tests
 pytest tests/test_classifier.py -v
+
+# Web app: unit tests, then type-check and production build
+cd app && npm test && npm run build
+```
+
+## Running the App
+
+```bash
+uvicorn src.api:app --port 8500    # API (terminal 1)
+cd app && npm run dev              # web app with hot reload (terminal 2)
 ```
 
 ## Pull Request Checklist
 
-- [ ] All existing tests pass (`pytest tests/ -v`)
+- [ ] All existing tests pass (`pytest tests/ -v`, and `npm test && npm run build` in `app/` for web changes)
 - [ ] New code includes docstrings with Args/Returns/Raises sections
 - [ ] No unused imports (check with `pylint --disable=all --enable=W0611 src/`)
 - [ ] Commit messages follow conventional format (e.g., `feat:`, `fix:`, `refactor:`, `docs:`)
@@ -63,7 +76,7 @@ pytest tests/test_classifier.py -v
 | Directory | Purpose |
 |-----------|---------|
 | `src/` | Core library code (agent, backends, tools, data store, simulator, classifier, fine-tuning) |
-| `app/` | Streamlit web application |
+| `app/` | React + Vite web app (TypeScript) |
 | `tests/` | Pytest test suites |
 | `config/` | YAML configuration files (agent + fine-tuning) |
 | `notebooks/` | Jupyter notebooks for EDA, the agent, and fine-tuning |
