@@ -1,0 +1,33 @@
+# Cloud advisor image for Amazon Bedrock AgentCore Runtime.
+#
+# AgentCore runs ARM64 containers by default, so build for that platform:
+#
+#   docker buildx build --platform linux/arm64 -f Dockerfile.agentcore -t thermal-advisor .
+#
+# Run scripts/build_index.sh first if you want the classifier and the scenario
+# search in the image; without results/*.pkl those two tools report that they
+# are unavailable and the advisor relies on the physics simulator alone.
+
+FROM public.ecr.aws/docker/library/python:3.12-slim
+
+# libgomp is the OpenMP runtime XGBoost loads at import time.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY requirements-agentcore.txt .
+RUN pip install --no-cache-dir -r requirements-agentcore.txt
+
+COPY src/ src/
+COPY config/ config/
+COPY results/ results/
+COPY agentcore_app.py .
+
+RUN useradd --create-home advisor
+USER advisor
+
+# The AgentCore HTTP contract: POST /invocations and GET /ping on port 8080.
+EXPOSE 8080
+CMD ["python", "agentcore_app.py"]

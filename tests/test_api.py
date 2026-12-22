@@ -7,6 +7,9 @@ AWS or model calls.
 Author: A Taylor
 """
 
+import io
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -191,4 +194,149 @@ class TestAdvise:
     def test_missing_field_is_rejected(self, client):
         """A scenario missing a required field should fail validation."""
         response = client.post("/api/advise", json={"instrument": "Spectrometer"})
+        assert response.status_code == 422
+
+
+CLOUD_VARS = {
+    "AGENTCORE_RUNTIME_ARN": "arn:aws:bedrock-agentcore:us-east-1:111122223333:runtime/thermal-abc",
+    "AGENTCORE_MEMORY_ID": "ThermalAdvisorMemory-abc123",
+    "AGENTCORE_REGION": "us-east-1",
+}
+CHAT = {
+    "user_id": "user-12345678",
+    "session_id": "3f2c9a4e-7b1d-4c8a-9e5f-0a1b2c3d4e5f",
+    "message": "Silicon on Mars?",
+}
+
+
+class FakeAgentCoreClient:
+    """Stand-in for the bedrock-agentcore data-plane client."""
+
+    def __init__(self, result=None, events=None, fail=False):
+        self.result = result or {"answer": "Active.", "tool_calls": [], "memories_used": 2}
+        self.events = events or []
+        self.fail = fail
+        self.invocation = None
+
+    def invoke_agent_runtime(self, **kwargs):
+        if self.fail:
+            raise RuntimeError("runtime not ready")
+        self.invocation = kwargs
+        return {"response": io.BytesIO(json.dumps(self.result).encode("utf-8"))}
+
+    def list_events(self, **kwargs):
+        return {"events": self.events}
+
+
+@pytest.fixture
+def cloud_off(monkeypatch):
+    """Make sure the cloud advisor is switched off."""
+    for name in CLOUD_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def cloud_on(monkeypatch):
+    """Switch the cloud advisor on and return the fake AgentCore client."""
+    for name, value in CLOUD_VARS.items():
+        monkeypatch.setenv(name, value)
+    fake = FakeAgentCoreClient()
+    monkeypatch.setattr(api, "get_agentcore_client", lambda region: fake)
+    return fake
+
+
+class TestCloudAdvisorSwitch:
+    """The cloud advisor is off until all three variables are set. Author: A Taylor."""
+
+    def test_off_by_default(self, client, cloud_off):
+        assert client.get("/api/meta").json()["cloud_advisor_enabled"] is False
+        response = client.post("/api/chat", json=CHAT)
+        assert response.status_code == 404
+        assert "AGENTCORE_RUNTIME_ARN" in response.json()["detail"]
+
+    def test_history_is_also_off(self, client, cloud_off):
+        response = client.get("/api/chat/history", params={
+            "user_id": CHAT["user_id"], "session_id": CHAT["session_id"],
+        })
+        assert response.status_code == 404
+
+    @pytest.mark.parametrize("missing", list(CLOUD_VARS))
+    def test_two_of_three_is_still_off(self, client, monkeypatch, missing):
+        for name, value in CLOUD_VARS.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.delenv(missing)
+        assert client.get("/api/meta").json()["cloud_advisor_enabled"] is False
+
+    def test_on_when_all_three_are_set(self, client, cloud_on):
+        assert client.get("/api/meta").json()["cloud_advisor_enabled"] is True
+
+
+class TestChat:
+    """Chat endpoint. Author: A Taylor."""
+
+    def test_message_is_sent_to_the_runtime(self, client, cloud_on):
+        response = client.post("/api/chat", json=CHAT)
+        assert response.status_code == 200
+        assert response.json() == {"answer": "Active.", "tool_calls": [], "memories_used": 2}
+
+        sent = cloud_on.invocation
+        assert sent["agentRuntimeArn"] == CLOUD_VARS["AGENTCORE_RUNTIME_ARN"]
+        assert sent["runtimeSessionId"] == CHAT["session_id"]
+        assert json.loads(sent["payload"]) == {
+            "prompt": CHAT["message"],
+            "user_id": CHAT["user_id"],
+            "session_id": CHAT["session_id"],
+        }
+
+    def test_runtime_failure_is_a_bad_gateway(self, client, cloud_on):
+        cloud_on.fail = True
+        response = client.post("/api/chat", json=CHAT)
+        assert response.status_code == 502
+        assert "runtime not ready" in response.json()["detail"]
+
+    def test_agent_reported_error_is_surfaced(self, client, cloud_on):
+        cloud_on.result = {"error": "prompt is required."}
+        response = client.post("/api/chat", json=CHAT)
+        assert response.status_code == 502
+        assert response.json()["detail"] == "prompt is required."
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"user_id": "../other-user"},
+            {"user_id": "short"},
+            {"session_id": "too-short"},
+            {"message": ""},
+            {"message": "x" * 4001},
+        ],
+    )
+    def test_invalid_requests_never_reach_the_runtime(self, client, cloud_on, change):
+        response = client.post("/api/chat", json={**CHAT, **change})
+        assert response.status_code == 422
+        assert cloud_on.invocation is None
+
+
+class TestChatHistory:
+    """Conversation restore endpoint. Author: A Taylor."""
+
+    def test_history_returns_stored_messages(self, client, cloud_on):
+        cloud_on.events = [{
+            "payload": [
+                {"conversational": {"role": "USER", "content": {"text": "Silicon on Mars?"}}},
+                {"conversational": {"role": "ASSISTANT", "content": {"text": "Active."}}},
+            ],
+        }]
+        response = client.get("/api/chat/history", params={
+            "user_id": CHAT["user_id"], "session_id": CHAT["session_id"],
+        })
+        assert response.status_code == 200
+        assert response.json()["messages"] == [
+            {"role": "user", "text": "Silicon on Mars?"},
+            {"role": "assistant", "text": "Active."},
+        ]
+
+    def test_history_rejects_ids_with_path_characters(self, client, cloud_on):
+        response = client.get("/api/chat/history", params={
+            "user_id": "users/someone-else", "session_id": CHAT["session_id"],
+        })
         assert response.status_code == 422

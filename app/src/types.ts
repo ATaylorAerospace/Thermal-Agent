@@ -14,6 +14,7 @@ export interface Meta {
   environment_delta_t: Record<string, number>
   provider: string
   agent_ready: boolean
+  cloud_advisor_enabled: boolean
 }
 
 export interface SimulationResult {
@@ -43,4 +44,15 @@ export interface AdviseRequest {
   environment: string
   thermal_effect: string
   additional_context: string
+}
+
+export interface StoredMessage {
+  role: 'user' | 'assistant'
+  text: string
+}
+
+export interface ChatResult {
+  answer: string
+  tool_calls: ToolCall[]
+  memories_used: number
 }

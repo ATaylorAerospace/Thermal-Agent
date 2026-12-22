@@ -13,17 +13,22 @@ Run::
 Author: A Taylor
 """
 
+import json
 import logging
 import os
 from functools import lru_cache
 from pathlib import Path
+from typing import Annotated
 
+import boto3
 import yaml
+from botocore.config import Config
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from src.memory import SESSION_ID_PATTERN, USER_ID_PATTERN, AgentCoreMemory
 from src.simulator import (
     ENVIRONMENT_DELTA_T,
     MATERIAL_PROPERTIES,
@@ -58,6 +63,16 @@ _AWS_CREDENTIAL_VARS = (
     "AWS_WEB_IDENTITY_TOKEN_FILE",
 )
 
+# The cloud advisor (multi-turn chat with per-user memory) stays off until it
+# has been deployed to Amazon Bedrock AgentCore and all three are set.
+CLOUD_ADVISOR_ENV = (
+    "AGENTCORE_RUNTIME_ARN",
+    "AGENTCORE_MEMORY_ID",
+    "AGENTCORE_REGION",
+)
+MAX_CHAT_MESSAGE_CHARS = 4000
+CHAT_HISTORY_MESSAGES = 50
+
 _SIMULATOR = ThermalDriftSimulator()
 
 app = FastAPI(
@@ -86,6 +101,14 @@ class AdviseRequest(BaseModel):
     environment: str = Field(min_length=1, max_length=100)
     thermal_effect: str = Field(min_length=1, max_length=100)
     additional_context: str = Field(default="", max_length=2000)
+
+
+class ChatRequest(BaseModel):
+    """One message in a cloud advisor conversation."""
+
+    user_id: str = Field(pattern=USER_ID_PATTERN)
+    session_id: str = Field(pattern=SESSION_ID_PATTERN)
+    message: str = Field(min_length=1, max_length=MAX_CHAT_MESSAGE_CHARS)
 
 
 def _config_path():
@@ -143,6 +166,68 @@ def build_query(request):
     return query + "What thermal mitigation strategy should be used and why?"
 
 
+def cloud_advisor_config():
+    """Return the cloud advisor settings, or None while it is switched off.
+
+    Returns:
+        Dict with ``runtime_arn``, ``memory_id`` and ``region`` when all three
+        environment variables are set; otherwise None.
+    """
+    values = [(os.getenv(name) or "").strip() for name in CLOUD_ADVISOR_ENV]
+    if not all(values):
+        return None
+    return dict(zip(("runtime_arn", "memory_id", "region"), values))
+
+
+def _require_cloud_advisor():
+    """Return the cloud advisor settings or answer 404 while it is off."""
+    config = cloud_advisor_config()
+    if config is None:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                "The cloud advisor is not enabled. Deploy it to Amazon Bedrock "
+                "AgentCore, then set " + ", ".join(CLOUD_ADVISOR_ENV) + "."
+            ),
+        )
+    return config
+
+
+@lru_cache(maxsize=4)
+def get_agentcore_client(region):
+    """Return a cached AgentCore data-plane client for a region."""
+    # No automatic retries: an invocation stores a turn in memory, so a
+    # retried request could record the same message twice.
+    return boto3.client(
+        "bedrock-agentcore",
+        region_name=region,
+        config=Config(read_timeout=300, retries={"max_attempts": 1}),
+    )
+
+
+def _read_runtime_response(response):
+    """Decode the JSON body of an InvokeAgentRuntime response.
+
+    Args:
+        response: The boto3 response dict; ``response["response"]`` is a
+            streaming body or an iterable of byte chunks.
+
+    Returns:
+        The decoded result as a dict.
+    """
+    body = response["response"]
+    raw = body.read() if hasattr(body, "read") else b"".join(body)
+    result = json.loads(raw.decode("utf-8"))
+    if isinstance(result, str):  # a JSON string that itself holds JSON
+        try:
+            result = json.loads(result)
+        except json.JSONDecodeError:
+            result = {"answer": result}
+    if not isinstance(result, dict):
+        raise ValueError("The cloud advisor returned an unexpected response.")
+    return result
+
+
 @app.get("/api/meta")
 def meta():
     """Return the option lists and reference data the frontend renders."""
@@ -156,6 +241,7 @@ def meta():
         "environment_delta_t": ENVIRONMENT_DELTA_T,
         "provider": provider,
         "agent_ready": provider != "bedrock" or has_aws_credentials(),
+        "cloud_advisor_enabled": cloud_advisor_config() is not None,
     }
 
 
@@ -191,6 +277,59 @@ def advise(request: AdviseRequest):
     except Exception as exc:  # noqa: BLE001 — surface backend failures to the UI
         logger.exception("Agent run failed")
         raise HTTPException(status_code=502, detail=f"Agent run failed: {exc}") from exc
+
+
+@app.post("/api/chat")
+def chat(request: ChatRequest):
+    """Send one message to the cloud advisor running on AgentCore Runtime."""
+    config = _require_cloud_advisor()
+    payload = {
+        "prompt": request.message,
+        "user_id": request.user_id,
+        "session_id": request.session_id,
+    }
+    try:
+        response = get_agentcore_client(config["region"]).invoke_agent_runtime(
+            agentRuntimeArn=config["runtime_arn"],
+            runtimeSessionId=request.session_id,
+            contentType="application/json",
+            accept="application/json",
+            payload=json.dumps(payload).encode("utf-8"),
+        )
+        result = _read_runtime_response(response)
+    except Exception as exc:  # noqa: BLE001 — surface backend failures to the UI
+        logger.exception("Cloud advisor invocation failed")
+        raise HTTPException(
+            status_code=502, detail=f"The cloud advisor could not be reached: {exc}"
+        ) from exc
+
+    if "error" in result:
+        raise HTTPException(status_code=502, detail=str(result["error"]))
+    return {
+        "answer": result.get("answer", ""),
+        "tool_calls": result.get("tool_calls", []),
+        "memories_used": result.get("memories_used", 0),
+    }
+
+
+@app.get("/api/chat/history")
+def chat_history(
+    user_id: Annotated[str, Query(pattern=USER_ID_PATTERN)],
+    session_id: Annotated[str, Query(pattern=SESSION_ID_PATTERN)],
+):
+    """Return the stored messages of one conversation, oldest first."""
+    config = _require_cloud_advisor()
+    memory = AgentCoreMemory(
+        config["memory_id"], client=get_agentcore_client(config["region"])
+    )
+    try:
+        messages = memory.recent_turns(user_id, session_id, limit=CHAT_HISTORY_MESSAGES)
+    except Exception as exc:  # noqa: BLE001 — surface backend failures to the UI
+        logger.exception("Could not load conversation history")
+        raise HTTPException(
+            status_code=502, detail=f"Could not load the conversation: {exc}"
+        ) from exc
+    return {"messages": messages}
 
 
 # Serve the built frontend when present (production single-process mode).

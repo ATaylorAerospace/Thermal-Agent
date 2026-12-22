@@ -11,6 +11,7 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![XGBoost](https://img.shields.io/badge/XGBoost-Classifier-blue)](https://xgboost.readthedocs.io/)
 [![Open Weights — QLoRA + GGUF](https://img.shields.io/badge/Open%20Weights-QLoRA%20%2B%20GGUF-6f42c1)](https://github.com/ggerganov/llama.cpp)
+[![AgentCore + Amazon Ergo](https://img.shields.io/badge/AgentCore-Amazon%20Ergo-232F3E?logo=amazonaws&logoColor=white)](#%EF%B8%8F-cloud-advisor-amazon-bedrock-agentcore--amazon-ergo)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-lightgrey.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 [![Contact A Taylor](https://img.shields.io/badge/Contact-A%20Taylor-brightgreen?logo=mail.ru&logoColor=white)](https://ataylor.getform.com/5w8wz)
 
@@ -44,6 +45,7 @@ This project pairs **deterministic physics** with an **agent that reasons over a
 | 🧠 **Open-Weight Backend** | Self-hosted Llama 3.3 / Qwen2.5 fine-tuned with QLoRA, served as GGUF | ✅ Live |
 | 📚 **Scenario Data Store** | Retrieves similar prior cases from the 40K-scenario knowledge base | ✅ Live |
 | 📊 **XGBoost Classifier** | Fast Passive / Active / Hybrid prediction with calibrated probabilities | ✅ Live |
+| ☁️ **Cloud Advisor** | Multi-turn chat with per-user memory on Amazon Bedrock AgentCore with Amazon Ergo | ⏸️ Off until deployed |
 | 🖥️ **React + Vite Web App** | Interactive two-mode app (physics + agentic advisor) served by a FastAPI API | ✅ Live |
 | 🧪 **CI Pipeline** | Automated pytest across Python 3.10–3.13 plus web app tests and build on every push and PR | ✅ Live |
 
@@ -317,6 +319,37 @@ Deployments can also retarget the agent without editing YAML — environment var
 
 ---
 
+## ☁️ Cloud Advisor (Amazon Bedrock AgentCore + Amazon Ergo)
+
+An optional third mode: **Advisor Chat**, a multi-turn conversation that remembers each user. It runs as a cloud agent on **Amazon Bedrock AgentCore Runtime**, reasons with the **Amazon Ergo** model, and keeps memory in **AgentCore Memory**. It uses the same three tools as the single-shot advisor.
+
+**It is off by default.** The Advisor Chat tab and its API routes stay hidden until you deploy the agent and set three environment variables on the web API:
+
+| Variable | What it is |
+|----------|------------|
+| `AGENTCORE_RUNTIME_ARN` | ARN of the deployed agent runtime the API invokes |
+| `AGENTCORE_MEMORY_ID` | AgentCore Memory that holds conversations and per-user notes |
+| `AGENTCORE_REGION` | AWS Region both of them live in |
+
+With any of the three missing, `/api/chat` answers 404 and the tab is not shown.
+
+### How it works
+
+```
+  Browser                    Web API (src/api.py)             AgentCore Runtime (agentcore_app.py)
+  Advisor Chat tab   ──▶     POST /api/chat           ──▶     CloudAdvisor.handle()
+  random user ID             InvokeAgentRuntime                 1. recall notes about this user     ◀── AgentCore Memory
+  + conversation ID                                             2. replay this conversation         ◀── (long-term + short-term)
+                                                                3. tool-use loop on Amazon Ergo     ──▶ Bedrock Converse API
+                                                                4. store the new exchange           ──▶ AgentCore Memory
+```
+
+- **Multi-turn**: every exchange is stored as a short-term memory event under the user and conversation, and replayed to the model on the next turn. Reloading the page restores the open conversation.
+- **Per-user memory**: AgentCore extracts preferences and mission facts from those events into long-term records under `/users/{user}/`. Each turn searches only that user's namespace, so a new conversation still knows who it is talking to.
+- **Amazon Ergo**: called through the Converse API with the inference profile `us.amazon.ergo-1.0` (the base ID `amazon.ergo-1.0` cannot be called directly). Outside the US Regions, deploy with `--model-id global.amazon.ergo-1.0`.
+
+---
+
 ## 📁 Repository Structure
 
 ```
@@ -346,11 +379,14 @@ Thermal-Agent/
 ├── results/                         # Model, index & adapter artifacts (gitignored)
 ├── scripts/
 │   ├── build_index.sh               # Build data store + train classifier
+│   ├── deploy_cloud_agent.py        # Create AgentCore Memory + Runtime for the cloud advisor
 │   └── finetune_pipeline.sh         # Build SFT data → QLoRA → GGUF
 ├── src/
 │   ├── __init__.py                  # Public API exports
 │   ├── agent.py                     # Tool-use agent (pluggable backend)
 │   ├── api.py                       # FastAPI endpoints for the web app
+│   ├── cloud_agent.py               # Multi-turn cloud advisor (AgentCore + Amazon Ergo)
+│   ├── memory.py                    # Per-user memory on AgentCore Memory
 │   ├── backends.py                  # Local open-weight (OpenAI-compatible) backend
 │   ├── tools.py                     # Tool specs + dispatcher
 │   ├── datastore.py                 # Scenario retrieval (knowledge store)
@@ -363,6 +399,9 @@ Thermal-Agent/
 │   ├── __init__.py                  # Test package init
 │   ├── test_agent.py                # Agent loop tests (mocked backend)
 │   ├── test_api.py                  # Web API tests (fake agent)
+│   ├── test_cloud_agent.py          # Cloud advisor tests (fake model + memory)
+│   ├── test_memory.py               # AgentCore Memory wrapper tests
+│   ├── test_deploy_cloud_agent.py   # AWS requests checked against the service models
 │   ├── test_backends.py             # Local backend translation tests
 │   ├── test_tools.py                # Tool dispatch tests
 │   ├── test_datastore.py            # Data store retrieval tests
@@ -371,10 +410,13 @@ Thermal-Agent/
 │   └── test_simulator.py            # Physics simulator tests
 ├── .env.example                     # Credential / endpoint template
 ├── .gitignore
+├── agentcore_app.py                 # AgentCore Runtime entry point for the cloud advisor
 ├── conftest.py                      # Pytest path configuration
+├── Dockerfile.agentcore             # Cloud advisor container image (ARM64)
 ├── CONTRIBUTING.md                  # Development setup & PR guidelines
 ├── README.md
 ├── requirements.txt                 # Core dependencies (agent + API + tests)
+├── requirements-agentcore.txt       # Cloud advisor container dependencies
 └── requirements-finetune.txt        # Heavy, optional fine-tuning dependencies
 ```
 
@@ -400,6 +442,9 @@ A tool-using agent that runs a reason-act loop — requesting tools, feeding res
 ### 🖥️ Web App (`app/`, `src/api.py`)
 A React + Vite single-page app written in TypeScript, with the same two modes as before: a **Physics Simulator** (material, environment, and ΔT override, with a risk scale and a log-scale material comparison chart) and an **AI Thermal Advisor** (the agent's recommendation plus an expandable trace of every tool call, including the classifier's probability distribution). It talks to a FastAPI layer with three endpoints: `GET /api/meta` (option lists and reference data), `POST /api/simulate`, and `POST /api/advise`. The API also serves the built app from `app/dist`, so production needs only one process.
 
+### ☁️ Cloud Advisor (`agentcore_app.py`, `src/cloud_agent.py`, `src/memory.py`)
+The optional multi-turn advisor. `agentcore_app.py` serves the AgentCore Runtime contract, `CloudAdvisor` recalls the user's notes, replays the conversation, runs the tool-use loop on Amazon Ergo, and stores the exchange; `AgentCoreMemory` wraps the short-term and long-term memory calls. The web API exposes it as `POST /api/chat` and `GET /api/chat/history`, both of which answer 404 until the three `AGENTCORE_*` variables are set.
+
 ### 📊 Strategy Classifier (`src/strategy_classifier.py`)
 XGBoost classifier predicting **Passive / Active / Hybrid** strategies with calibrated probability estimates. Exposed as the `classify_strategy` tool and usable standalone.
 
@@ -420,7 +465,7 @@ pytest tests/test_agent.py -v
 cd app && npm test && npm run build
 ```
 
-The agent tests use a scripted fake Bedrock client, and the API tests swap in a fake agent, so the full tool-use loop and every endpoint are exercised **without any AWS calls**.
+The agent tests use a scripted fake Bedrock client, and the API tests swap in a fake agent, so the full tool-use loop and every endpoint are exercised **without any AWS calls**. The cloud advisor's AWS requests are checked against the real service models with botocore's Stubber, which catches a wrong parameter name or type without a network call.
 
 ---
 

@@ -53,6 +53,7 @@ class ThermalAgent:
         system_prompt=SYSTEM_PROMPT,
         client=None,
         max_turns=MAX_AGENT_TURNS,
+        inference_config=None,
     ):
         """Initialize the agent.
 
@@ -63,12 +64,15 @@ class ThermalAgent:
             system_prompt: System instructions for the agent.
             client: Optional pre-built bedrock-runtime client (for testing).
             max_turns: Default safety cap on tool-use iterations per run.
+            inference_config: Optional Converse ``inferenceConfig`` (for
+                example ``{"maxTokens": 8192}``), sent only when set.
         """
         self.dispatcher = dispatcher or ToolDispatcher()
         self.model_id = model_id
         self.system_prompt = system_prompt
         self.client = client or boto3.client("bedrock-runtime", region_name=region)
         self.max_turns = max_turns
+        self.inference_config = inference_config
 
     @classmethod
     def from_config(cls, config_path="config/agent_config.yaml"):
@@ -142,29 +146,37 @@ class ThermalAgent:
             max_turns=max_turns,
         )
 
-    def run(self, query, max_turns=None):
+    def run(self, query, max_turns=None, history=None, system_prompt=None):
         """Run the agent loop until a final answer is produced.
 
         Args:
             query: The user's thermal scenario question.
             max_turns: Safety cap on tool-use iterations. Defaults to the
                 agent's configured ``max_turns``.
+            history: Optional earlier turns of the same conversation, as
+                Converse messages (alternating user/assistant, starting with
+                user). They are sent ahead of ``query`` so the model can
+                answer follow-up questions.
+            system_prompt: Optional replacement for the agent's system prompt
+                for this run only.
 
         Returns:
             Dict with 'answer' (final text) and 'tool_calls' (list of
             {name, input, result} executed during the run).
         """
-        messages = [{"role": "user", "content": [{"text": query}]}]
+        messages = [*(history or []), {"role": "user", "content": [{"text": query}]}]
         tool_calls = []
         turn_budget = self.max_turns if max_turns is None else max_turns
+        request = {
+            "modelId": self.model_id,
+            "system": [{"text": system_prompt or self.system_prompt}],
+            "toolConfig": {"tools": self.dispatcher.tool_specs},
+        }
+        if self.inference_config:
+            request["inferenceConfig"] = self.inference_config
 
         for _ in range(turn_budget):
-            response = self.client.converse(
-                modelId=self.model_id,
-                messages=messages,
-                system=[{"text": self.system_prompt}],
-                toolConfig={"tools": self.dispatcher.tool_specs},
-            )
+            response = self.client.converse(messages=messages, **request)
             output_message = response["output"]["message"]
             messages.append(output_message)
 
