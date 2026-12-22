@@ -135,3 +135,20 @@ class TestToolDispatcher:
             {"material": "Silicon", "environment": "Mars Transit", "delta_T": 275},
         )
         assert res["delta_T"] == 275.0
+
+    def test_classify_resolves_earlier_environment_name(self):
+        """The classifier should receive the dataset's environment name."""
+
+        class RecordingClassifier:
+            def predict_proba(self, material, instrument, environment, thermal_effect):
+                self.environment = environment
+                return {"Passive": 0.2, "Active": 0.3, "Hybrid": 0.5}
+
+        classifier = RecordingClassifier()
+        result = ToolDispatcher(classifier=classifier).dispatch(
+            "classify_strategy",
+            {"material": "Silicon", "instrument": "Interferometer",
+             "environment": "Outer Solar System", "thermal_effect": "Spectral Drift"},
+        )
+        assert classifier.environment == "Outer Solar System (beyond Saturn)"
+        assert result["predicted_strategy"] == "Hybrid"

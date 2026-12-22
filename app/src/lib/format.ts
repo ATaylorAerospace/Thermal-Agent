@@ -19,7 +19,7 @@ function superscript(exponent: number): string {
     .join('')
 }
 
-/** Format a number in scientific notation, e.g. 1.86e-4 -> "1.86×10⁻⁴". */
+/** Format a number in scientific notation, e.g. 1.87e-4 -> "1.87×10⁻⁴". */
 export function formatSci(value: number, digits = 2): string {
   if (value === 0) return '0'
   const [mantissa, exponent] = value.toExponential(digits).split('e')
@@ -39,6 +39,11 @@ export function logFraction(value: number, minExp: number, maxExp: number): numb
   if (!(value > 0) || maxExp <= minExp) return 0
   const fraction = (Math.log10(value) - minExp) / (maxExp - minExp)
   return Math.min(1, Math.max(0, fraction))
+}
+
+/** Capitalize the first letter of a label, leaving the rest as written. */
+export function sentenceCase(label: string): string {
+  return label.charAt(0).toUpperCase() + label.slice(1)
 }
 
 export function formatPercent(probability: number): string {

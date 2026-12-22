@@ -44,7 +44,7 @@ This project pairs **deterministic physics** with an **agent that reasons over a
 | ☁️ **Bedrock Backend** | Managed foundation model via the Converse API | ✅ Live |
 | 🧠 **Open-Weight Backend** | Self-hosted Llama 3.3 / Qwen2.5 fine-tuned with QLoRA, served as GGUF | ✅ Live |
 | 📚 **Scenario Data Store** | Retrieves similar prior cases from the 40K-scenario knowledge base | ✅ Live |
-| 📊 **XGBoost Classifier** | Fast Passive / Active / Hybrid prediction with calibrated probabilities | ✅ Live |
+| 📊 **XGBoost Classifier** | Fast Passive / Active / Hybrid prediction with a probability for each | ✅ Live |
 | ☁️ **Cloud Advisor** | Multi-turn chat with per-user memory on Amazon Bedrock AgentCore with Amazon Ergo | ⏸️ Off until deployed |
 | 🖥️ **React + Vite Web App** | Interactive two-mode app (physics + agentic advisor) served by a FastAPI API | ✅ Live |
 | 🧪 **CI Pipeline** | Automated pytest across Python 3.10–3.13 plus web app tests and build on every push and PR | ✅ Live |
@@ -128,14 +128,30 @@ The SFT builder runs the **real** `StrategyClassifier` and `ThermalDataStore` to
 
 The dataset is the agent's **knowledge store**: scenarios are indexed for retrieval and used to train the XGBoost classifier.
 
+This project uses **version 2** of the dataset:
+
+- **40,000 distinct rows and 26 columns**: the 12 columns of version 1, then 14 scenario columns (set point, temperature excursion, radiation dose, required wavelength stability, the computed chip response, and a flight reference).
+- **Grounded in published reference data**: material coefficients, NASA environment data, and the thermal designs of real flight instruments. The dataset card lists the sources.
+- **A rule-derived label**: `strategy_type` follows from each scenario by a stated engineering rule, with 4% label noise.
+
+The rows are still synthetic. The reference values are published measurements; the scenarios are sampled and the label comes from a rule, not from flight decisions.
+
+### Pinned revision
+
+Every build reads the same commit of the dataset, set as `DATASET_REVISION` in [`src/dataset.py`](src/dataset.py) (`dbd0c44`, version 2). To build from another commit, set `HF_DATASET_REVISION` or pass `--revision`. Version 1 is at revision `58c9ade174a0bcfdad860428973e4ee5f15f2fd5` if an old result needs to be reproduced.
+
 ### Chip Materials
 
-| Material | dn/dT (K⁻¹) | α — Thermal Expansion (K⁻¹) | Sensitivity |
-|----------|:------------:|:----------------------------:|:-----------:|
-| **Silicon** | 1.86 × 10⁻⁴ | 2.6 × 10⁻⁶ | High |
-| **Silicon Nitride** | 2.45 × 10⁻⁵ | 8.0 × 10⁻⁷ | Low |
-| **Polymer** | 1.1 × 10⁻⁴ | 2.2 × 10⁻⁶ | Moderate |
-| **Indium Phosphide** | 3.4 × 10⁻⁴ | 4.6 × 10⁻⁶ | Very High |
+The simulator uses each material's room-temperature value near 1550 nm. The dataset goes further and takes each coefficient at the chip's operating temperature in that row.
+
+| Material | dn/dT (K⁻¹) | α — Thermal Expansion (K⁻¹) | Source |
+|----------|:------------:|:----------------------------:|--------|
+| **Silicon** | 1.87 × 10⁻⁴ | 2.556 × 10⁻⁶ | NASA GSFC CHARMS, Frey et al. 2006; Middelmann et al. 2015 |
+| **Silicon Nitride** | 2.45 × 10⁻⁵ | 3.27 × 10⁻⁶ | Arbabi and Goddard 2013; Appl. Opt. 51, 7229 (2012) |
+| **Polymer** (SU-8) | −1.21 × 10⁻⁴ | 5.2 × 10⁻⁵ | Polymers 16, 2297 (2024) |
+| **Indium Phosphide** | 2.02 × 10⁻⁴ | 4.6 × 10⁻⁶ | Della Corte et al. 2000 |
+
+The polymer's index falls as it warms, so its dn/dT is negative; risk is rated on the magnitude. Its expansion is about 16 times that of silicon nitride, which puts Polymer at **Critical** risk in every environment under the simulator's strain threshold.
 
 ### Environments
 
@@ -144,12 +160,15 @@ The dataset is the agent's **knowledge store**: scenarios are indexed for retrie
 | Near Earth Deep Space | 120 | ⚠️ Moderate |
 | Mars Transit | 150 | ⚠️ Moderate |
 | Jovian System | 180 | 🔴 High |
-| Outer Solar System | 240 | 🔴 Critical |
+| Outer Solar System (beyond Saturn) | 240 | 🔴 Critical |
 
 ### Coverage
 
-- **4 instruments** — Spectrometer, Laser Communication Terminal, Waveguide Sensor Array, Photonic Signal Processor
+- **4 instruments** — Laser Altimeter (LIDAR), Hyperspectral Spectrometer, Infrared Spectrometer, Interferometer
+- **4 thermal effects** — spectral drift from index changes, waveguide misalignment from expansion and contraction, cracking from thermal gradients, and radiation-induced heating spots
 - **3 strategy types** — Passive, Active, Hybrid
+
+The web app's form offers these same values, so the classifier and the knowledge store always see inputs they were built from.
 
 ---
 
@@ -203,7 +222,7 @@ sim = ThermalDriftSimulator()
 # Evaluate Indium Phosphide on a Jovian mission
 result = sim.evaluate("Indium Phosphide", "Jovian System")
 
-print(f"Δn = {result['delta_n']:.6f}")       # Δn = 0.061200
+print(f"Δn = {result['delta_n']:.6f}")       # Δn = 0.036360
 print(f"Strain = {result['strain']:.2e}")     # Strain = 8.28e-04
 print(f"Risk: {result['risk']}")              # Risk: Critical
 print(f"Strategy: {result['recommended_strategy_hint']}")  # Strategy: Hybrid
@@ -216,8 +235,10 @@ from src.datastore import ThermalDataStore
 
 store = ThermalDataStore.from_huggingface()  # or .load("results/thermal_datastore.pkl")
 
-for hit in store.query("Indium Phosphide spectrometer Jovian spectral drift", top_k=3):
-    print(f"{hit['similarity']:.3f}  {hit['instrument']} → {hit.get('strategy_type')}")
+for hit in store.query("Indium Phosphide infrared spectrometer Jovian spectral drift", top_k=3):
+    print(f"{hit['similarity']:.3f}  {hit['instrument']} → {hit['strategy_description']}")
+    # Each hit also carries the conditions the strategy was chosen under:
+    print(f"   set point {hit['set_point_k']} K, dose {hit['total_dose_krad']} krad(Si)")
 ```
 
 ### 3. XGBoost Strategy Prediction
@@ -230,12 +251,12 @@ clf.load("results/strategy_classifier.pkl")
 
 proba = clf.predict_proba(
     material="Silicon",
-    instrument="Spectrometer",
+    instrument="Infrared Spectrometer",
     environment="Mars Transit",
-    thermal_effect="Spectral Drift",
+    thermal_effect="temperature-induced refractive index changes causing spectral drift",
 )
 print(proba)
-# {'Active': 0.12, 'Hybrid': 0.61, 'Passive': 0.27}
+# {'Active': 0.32, 'Hybrid': 0.37, 'Passive': 0.31}
 ```
 
 ### 4. The Agent — Tool-Grounded Recommendation
@@ -247,10 +268,10 @@ from src.agent import ThermalAgent
 agent = ThermalAgent.from_config()
 
 result = agent.run(
-    "Instrument: Laser Communication Terminal\n"
+    "Instrument: Interferometer\n"
     "Material: Indium Phosphide\n"
-    "Environment: Outer Solar System\n"
-    "Thermal Effect: Waveguide Misalignment\n"
+    "Environment: Outer Solar System (beyond Saturn)\n"
+    "Thermal Effect: thermal expansion and contraction leading to waveguide misalignment\n"
     "What thermal mitigation strategy should be used and why?"
 )
 
@@ -264,6 +285,8 @@ print(result["tool_calls"])    # every tool the agent invoked, with inputs + res
 # One command — build the data store index and train the classifier
 bash scripts/build_index.sh
 ```
+
+Both artifacts are built from the pinned dataset revision. The classifier prints its report on an 80/20 holdout: about **68% accuracy**, against about 46% for always predicting the largest class. The four category inputs cannot do better than that, because within one combination of material, instrument, environment, and effect the right strategy still depends on the operating temperature, the excursion, the dose, and the stability the instrument needs.
 
 ---
 
@@ -284,6 +307,8 @@ pip install -r requirements-finetune.txt
 # 1) Build agentic tool-calling SFT data  2) QLoRA fine-tune  3) merge + GGUF quantize
 bash scripts/finetune_pipeline.sh
 ```
+
+Traces built from version 1 of the dataset are out of date: rerun the pipeline after rebuilding the artifacts. Each trace ends with the row's `strategy_description`, of which the dataset has 17, so a model fine-tuned on these traces alone will learn that answer structure.
 
 | Stage | Module | Output |
 |-------|--------|--------|
@@ -389,6 +414,7 @@ Thermal-Agent/
 │   ├── memory.py                    # Per-user memory on AgentCore Memory
 │   ├── backends.py                  # Local open-weight (OpenAI-compatible) backend
 │   ├── tools.py                     # Tool specs + dispatcher
+│   ├── dataset.py                   # Dataset name + pinned revision
 │   ├── datastore.py                 # Scenario retrieval (knowledge store)
 │   ├── training_data.py             # Agentic SFT data builder
 │   ├── finetune.py                  # QLoRA fine-tuning (Llama 3.3 / Qwen2.5)
@@ -404,6 +430,7 @@ Thermal-Agent/
 │   ├── test_deploy_cloud_agent.py   # AWS requests checked against the service models
 │   ├── test_backends.py             # Local backend translation tests
 │   ├── test_tools.py                # Tool dispatch tests
+│   ├── test_dataset.py              # Dataset revision pin tests
 │   ├── test_datastore.py            # Data store retrieval tests
 │   ├── test_training_data.py        # SFT data builder tests
 │   ├── test_classifier.py           # Classifier tests
@@ -425,10 +452,10 @@ Thermal-Agent/
 ## 🧩 Components
 
 ### 🔬 Physics Simulator (`src/simulator.py`)
-Computes **refractive index shift** (Δn = dn/dT × ΔT) and **mechanical strain** (ε = α × ΔT) for any material-environment pair. Classifies risk as **Low → Moderate → High → Critical** and maps to a strategy hint. Exposed to the agent as the `simulate_thermal_drift` tool.
+Computes **refractive index shift** (Δn = dn/dT × ΔT) and **mechanical strain** (ε = α × ΔT) for any material-environment pair. Uses one sourced room-temperature constant per material, classifies risk as **Low → Moderate → High → Critical** on the magnitudes, and maps to a strategy hint. Exposed to the agent as the `simulate_thermal_drift` tool.
 
 ### 📚 Scenario Data Store (`src/datastore.py`)
-Indexes the 40K HuggingFace scenarios with TF-IDF and retrieves the most similar prior cases by cosine similarity. Backend-agnostic — swappable for Amazon Bedrock Knowledge Bases in production. Exposed as the `search_thermal_knowledge` tool.
+Indexes the 40K HuggingFace scenarios with TF-IDF and retrieves the most similar prior cases by cosine similarity. Each result carries the mitigation text and the scenario's set point, excursion, dose, and required stability. Backend-agnostic — swappable for Amazon Bedrock Knowledge Bases in production. Exposed as the `search_thermal_knowledge` tool.
 
 ### 🛠️ Agent Tools (`src/tools.py`)
 Bedrock Converse tool specifications plus a `ToolDispatcher` that routes each tool call to the simulator, classifier, or data store. Tools backed by a missing artifact degrade gracefully.
@@ -446,7 +473,7 @@ A React + Vite single-page app written in TypeScript, with the same two modes as
 The optional multi-turn advisor. `agentcore_app.py` serves the AgentCore Runtime contract, `CloudAdvisor` recalls the user's notes, replays the conversation, runs the tool-use loop on Amazon Ergo, and stores the exchange; `AgentCoreMemory` wraps the short-term and long-term memory calls. The web API exposes it as `POST /api/chat` and `GET /api/chat/history`, both of which answer 404 until the three `AGENTCORE_*` variables are set.
 
 ### 📊 Strategy Classifier (`src/strategy_classifier.py`)
-XGBoost classifier predicting **Passive / Active / Hybrid** strategies with calibrated probability estimates. Exposed as the `classify_strategy` tool and usable standalone.
+XGBoost classifier predicting **Passive / Active / Hybrid** strategies from the material, instrument, environment, and thermal effect. The probabilities are the model's raw softmax output; no calibration step is applied. Exposed as the `classify_strategy` tool and usable standalone.
 
 ---
 

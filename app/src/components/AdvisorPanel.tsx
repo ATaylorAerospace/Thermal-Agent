@@ -3,6 +3,7 @@ import type { FormEvent } from 'react'
 import Markdown from 'react-markdown'
 
 import { requestAdvice } from '../api'
+import { sentenceCase } from '../lib/format'
 import type { AdviceResult, Meta } from '../types'
 import { ToolCallCard } from './ToolCallCard'
 
@@ -89,7 +90,9 @@ export function AdvisorPanel({ meta }: { meta: Meta }) {
               onChange={(event) => setThermalEffect(event.target.value)}
             >
               {meta.thermal_effects.map((name) => (
-                <option key={name}>{name}</option>
+                <option key={name} value={name}>
+                  {sentenceCase(name)}
+                </option>
               ))}
             </select>
           </label>

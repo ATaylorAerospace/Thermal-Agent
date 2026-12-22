@@ -14,7 +14,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 cd "$PROJECT_DIR"
 
-# Load environment variables if present (e.g. HF_DATASET).
+# Load environment variables if present (e.g. HF_DATASET, HF_DATASET_REVISION).
 if [ -f .env ]; then
     set -a
     source .env
@@ -23,10 +23,10 @@ if [ -f .env ]; then
 fi
 
 echo "=== Step 1: Build scenario data store ==="
-python src/datastore.py --save_path results/thermal_datastore.pkl
+python -m src.datastore --save_path results/thermal_datastore.pkl
 
 echo "=== Step 2: Train strategy classifier ==="
-python src/strategy_classifier.py --save_path results/strategy_classifier.pkl
+python -m src.strategy_classifier --save_path results/strategy_classifier.pkl
 
 echo "=== Done ==="
 echo "Run the app:"

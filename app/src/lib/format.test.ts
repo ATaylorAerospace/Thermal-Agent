@@ -6,12 +6,17 @@ import {
   formatSci,
   logFraction,
   readProbabilities,
+  sentenceCase,
 } from './format'
 
 describe('formatSci', () => {
   it('renders small values with a superscript exponent', () => {
-    expect(formatSci(1.86e-4)).toBe('1.86×10⁻⁴')
+    expect(formatSci(1.87e-4)).toBe('1.87×10⁻⁴')
     expect(formatSci(8.0e-7)).toBe('8×10⁻⁷')
+  })
+
+  it('keeps the sign of a negative coefficient', () => {
+    expect(formatSci(-1.21e-4)).toBe('-1.21×10⁻⁴')
   })
 
   it('handles zero and positive exponents', () => {
@@ -64,5 +69,14 @@ describe('readProbabilities', () => {
     expect(readProbabilities(null)).toBeNull()
     expect(readProbabilities([0.5, 0.5])).toBeNull()
     expect(readProbabilities({ Active: 'high' })).toBeNull()
+  })
+})
+
+describe('sentenceCase', () => {
+  it('capitalizes only the first letter', () => {
+    expect(sentenceCase('temperature-induced drift in SU-8')).toBe(
+      'Temperature-induced drift in SU-8',
+    )
+    expect(sentenceCase('')).toBe('')
   })
 })

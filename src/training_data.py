@@ -24,10 +24,12 @@ from sklearn.model_selection import train_test_split
 
 from src.agent import SYSTEM_PROMPT
 from src.backends import bedrock_tools_to_openai
+from src.dataset import load_scenarios
 from src.simulator import (
     ENVIRONMENT_DELTA_T,
     MATERIAL_PROPERTIES,
     ThermalDriftSimulator,
+    normalize_environment,
 )
 from src.tools import TOOL_SPECS
 
@@ -52,7 +54,10 @@ def _simulate_result(row):
     """Compute the physics tool result, tolerating unknown inputs."""
     material = row.get("material_name")
     environment = row.get("environment_location")
-    if material in MATERIAL_PROPERTIES and environment in ENVIRONMENT_DELTA_T:
+    if (
+        material in MATERIAL_PROPERTIES
+        and normalize_environment(environment) in ENVIRONMENT_DELTA_T
+    ):
         return _SIMULATOR.evaluate(material, environment)
     return {"error": "Unknown material or environment for simulator."}
 
@@ -123,7 +128,7 @@ def _search_result(row, datastore=None):
 
 def _final_answer(row, sim_result):
     """Build the grounded final assistant message."""
-    recommendation = row.get("strategy_recommendation")
+    recommendation = row.get("strategy_description")
     strategy = row.get("strategy_type", "Hybrid")
     risk = sim_result.get("risk", "elevated")
     if recommendation:
@@ -364,6 +369,7 @@ def run(
     dataset_name=None,
     classifier_path=None,
     index_path=None,
+    revision=None,
 ):
     """Build train/validation SFT JSONL from the HuggingFace dataset.
 
@@ -378,14 +384,9 @@ def run(
         dataset_name: HuggingFace dataset id (defaults to env/project default).
         classifier_path: Path to a saved StrategyClassifier pickle.
         index_path: Path to a saved ThermalDataStore pickle.
+        revision: Dataset commit (defaults to the pinned revision).
     """
-    from datasets import load_dataset  # optional/heavy dependency
-
-    name = dataset_name or os.getenv(
-        "HF_DATASET", "Taylor658/deep-space-optical-chip-thermal-dataset"
-    )
-    logger.info("Loading dataset from HuggingFace: %s", name)
-    df = load_dataset(name, split="train").to_pandas()
+    df = load_scenarios(dataset_name, revision=revision)
     if limit is not None:
         df = df.head(limit)
 
@@ -424,6 +425,8 @@ if __name__ == "__main__":
     parser.add_argument("--val_ratio", type=float, default=0.1)
     parser.add_argument("--limit", type=int, default=None, help="Cap rows (for quick runs)")
     parser.add_argument("--dataset", type=str, default=None)
+    parser.add_argument("--revision", type=str, default=None,
+                        help="Dataset commit (defaults to the pinned revision)")
     parser.add_argument("--classifier_path", type=str, default=None,
                         help="Path to saved StrategyClassifier pickle")
     parser.add_argument("--index_path", type=str, default=None,
@@ -437,4 +440,5 @@ if __name__ == "__main__":
         dataset_name=args.dataset,
         classifier_path=args.classifier_path,
         index_path=args.index_path,
+        revision=args.revision,
     )

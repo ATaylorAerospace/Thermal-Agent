@@ -11,7 +11,7 @@ Author: A Taylor
 
 import logging
 
-from src.simulator import ThermalDriftSimulator
+from src.simulator import ThermalDriftSimulator, normalize_environment
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +50,7 @@ TOOL_SPECS = [
             "name": "classify_strategy",
             "description": (
                 "Predict the recommended mitigation strategy (Passive, Active, or "
-                "Hybrid) with calibrated probabilities using the trained XGBoost model."
+                "Hybrid) with a probability for each, using the trained XGBoost model."
             ),
             "inputSchema": {
                 "json": {
@@ -154,7 +154,7 @@ class ToolDispatcher:
         proba = self.classifier.predict_proba(
             tool_input["material"],
             tool_input["instrument"],
-            tool_input["environment"],
+            normalize_environment(tool_input["environment"]),
             tool_input["thermal_effect"],
         )
         return {"predicted_strategy": max(proba, key=proba.get), "probabilities": proba}

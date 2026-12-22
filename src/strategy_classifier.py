@@ -162,7 +162,8 @@ class StrategyClassifier:
             thermal_effect: Thermal effect type.
 
         Returns:
-            Dict mapping strategy name to probability.
+            Dict mapping strategy name to probability. These are the model's
+            raw softmax outputs; no calibration step is applied.
 
         Raises:
             RuntimeError: If the model has not been fitted.
@@ -235,15 +236,15 @@ class StrategyClassifier:
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s — %(levelname)s — %(message)s")
     parser = argparse.ArgumentParser(description="Strategy classifier training. Author: A Taylor")
-    parser.add_argument("--dataset", type=str, default="Taylor658/deep-space-optical-chip-thermal-dataset")
+    parser.add_argument("--dataset", type=str, default=None, help="HuggingFace dataset id")
+    parser.add_argument("--revision", type=str, default=None,
+                        help="Dataset commit (defaults to the pinned revision)")
     parser.add_argument("--save_path", type=str, default="results/strategy_classifier.pkl")
     args = parser.parse_args()
 
-    from datasets import load_dataset  # optional/heavy dependency
+    from src.dataset import load_scenarios  # lazy: needs the datasets library
 
-    logger.info("Loading dataset: %s", args.dataset)
-    ds = load_dataset(args.dataset, split="train")
-    df = ds.to_pandas()
+    df = load_scenarios(args.dataset, revision=args.revision)
 
     classifier = StrategyClassifier()
     classifier.train(df)

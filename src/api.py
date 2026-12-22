@@ -42,17 +42,19 @@ logger = logging.getLogger(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 FRONTEND_DIST = PROJECT_ROOT / "app" / "dist"
 
+# The dataset's own category values, so the classifier and the knowledge store
+# see inputs they were built from.
 INSTRUMENTS = [
-    "Spectrometer",
-    "Laser Communication Terminal",
-    "Waveguide Sensor Array",
-    "Photonic Signal Processor",
+    "Laser Altimeter (LIDAR)",
+    "Hyperspectral Spectrometer",
+    "Infrared Spectrometer",
+    "Interferometer",
 ]
 THERMAL_EFFECTS = [
-    "Spectral Drift",
-    "Waveguide Misalignment",
-    "Mechanical Cracking",
-    "Coupling Loss",
+    "temperature-induced refractive index changes causing spectral drift",
+    "thermal expansion and contraction leading to waveguide misalignment",
+    "thermal gradients leading to mechanical stress and potential device cracking",
+    "deep-space radiation causing localized heating spots and instability",
 ]
 
 # Any one of these means boto3 can resolve credentials for Bedrock.

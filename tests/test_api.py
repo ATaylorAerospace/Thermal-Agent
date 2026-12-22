@@ -80,8 +80,24 @@ class TestMeta:
         assert "Jovian System" in data["environments"]
         assert len(data["instruments"]) == 4
         assert len(data["thermal_effects"]) == 4
-        assert data["material_properties"]["Silicon"]["dn_dT"] == pytest.approx(1.86e-4)
+        assert data["material_properties"]["Silicon"]["dn_dT"] == pytest.approx(1.87e-4)
         assert data["environment_delta_t"]["Jovian System"] == 180
+
+    def test_meta_offers_the_dataset_category_values(self, client):
+        """Form options should be values the classifier was trained on."""
+        data = client.get("/api/meta").json()
+        assert data["instruments"] == [
+            "Laser Altimeter (LIDAR)",
+            "Hyperspectral Spectrometer",
+            "Infrared Spectrometer",
+            "Interferometer",
+        ]
+        assert "Outer Solar System (beyond Saturn)" in data["environments"]
+        assert (
+            "temperature-induced refractive index changes causing spectral drift"
+            in data["thermal_effects"]
+        )
+        assert data["material_properties"]["Polymer"]["dn_dT"] < 0
 
     def test_agent_not_ready_for_bedrock_without_credentials(
         self, client, no_aws, monkeypatch

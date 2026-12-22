@@ -18,7 +18,8 @@ local:
   api_key: not-needed
 
 datastore:
-  # Source dataset and the local vector index built from it.
+  # Source dataset and the local vector index built from it. The index is
+  # built from the dataset revision pinned in src/dataset.py.
   dataset: Taylor658/deep-space-optical-chip-thermal-dataset
   index_path: results/thermal_datastore.pkl
   top_k: 3

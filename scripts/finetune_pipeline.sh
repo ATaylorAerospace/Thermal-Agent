@@ -25,13 +25,13 @@ fi
 CONFIG="config/finetune_config.yaml"
 
 echo "=== Step 1: Build SFT training data ==="
-python src/training_data.py --output_dir data/finetune
+python -m src.training_data --output_dir data/finetune
 
 echo "=== Step 2: QLoRA fine-tune ==="
-python src/finetune.py --config "$CONFIG"
+python -m src.finetune --config "$CONFIG"
 
 echo "=== Step 3: Merge adapter + export quantized GGUF ==="
-python src/quantize.py --config "$CONFIG"
+python -m src.quantize --config "$CONFIG"
 
 echo "=== Done ==="
 echo "Serve the GGUF (e.g. llama.cpp server / Ollama / vLLM), then set"

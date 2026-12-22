@@ -25,7 +25,7 @@ def sample_row():
         "environment_location": "Jovian System",
         "thermal_effect": "Spectral Drift",
         "strategy_type": "Hybrid",
-        "strategy_recommendation": "Adopt a hybrid passive-active thermal design.",
+        "strategy_description": "Adopt a hybrid passive-active thermal design.",
     }
 
 
@@ -63,7 +63,7 @@ def real_training_df():
                 "environment_location": environments[(i + j) % len(environments)],
                 "thermal_effect": effects[(i + j) % len(effects)],
                 "strategy_type": strategy,
-                "strategy_recommendation": f"Use {strategy.lower()} thermal management.",
+                "strategy_description": f"Use {strategy.lower()} thermal management.",
             })
     return pd.DataFrame(rows)
 
@@ -120,7 +120,7 @@ class TestBuildExample:
     def test_final_answer_uses_recommendation(self, sample_row):
         """The final assistant message should use the labeled recommendation."""
         example = build_example(sample_row)
-        assert example["messages"][-1]["content"] == sample_row["strategy_recommendation"]
+        assert example["messages"][-1]["content"] == sample_row["strategy_description"]
 
     def test_tools_schema_attached(self, sample_row):
         """Each example should carry the OpenAI tool schema."""
@@ -139,6 +139,14 @@ class TestBuildExample:
         example = build_example(row)
         sim_msg = example["messages"][3]
         assert "error" in json.loads(sim_msg["content"])
+
+    def test_dataset_environment_name_is_simulated(self, sample_row):
+        """The dataset's outer-solar-system name should get a real simulator result."""
+        row = dict(sample_row)
+        row["environment_location"] = "Outer Solar System (beyond Saturn)"
+        sim = json.loads(build_example(row)["messages"][3]["content"])
+        assert "error" not in sim
+        assert sim["delta_T"] == 240
 
 
 # ---------------------------------------------------------------------------
