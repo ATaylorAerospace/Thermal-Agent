@@ -6,13 +6,6 @@ creates (or updates) the AgentCore Runtime from a container image you have
 already pushed to Amazon ECR. When both are ready it prints the three
 environment variables that switch the Advisor Chat on in the web app.
 
-Usage::
-
-    python scripts/deploy_cloud_agent.py \\
-        --image-uri 111122223333.dkr.ecr.us-east-1.amazonaws.com/thermal-advisor:latest \\
-        --role-arn arn:aws:iam::111122223333:role/ThermalAdvisorRuntimeRole \\
-        --region us-east-1
-
 Author: A Taylor
 """
 

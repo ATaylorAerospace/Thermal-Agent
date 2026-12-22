@@ -6,10 +6,6 @@ AgentCore starts this file inside the container built from
 (``POST /invocations`` and ``GET /ping``) and hands each invocation to the
 CloudAdvisor.
 
-Run locally (needs AWS credentials and AGENTCORE_MEMORY_ID)::
-
-    python agentcore_app.py
-
 Author: A Taylor
 """
 
