@@ -1,0 +1,25 @@
+# Cloud advisor image for Amazon Bedrock AgentCore Runtime.
+
+FROM public.ecr.aws/docker/library/python:3.12-slim
+
+# libgomp is the OpenMP runtime XGBoost loads at import time.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY requirements-agentcore.txt .
+RUN pip install --no-cache-dir -r requirements-agentcore.txt
+
+COPY src/ src/
+COPY config/ config/
+COPY results/ results/
+COPY agentcore_app.py .
+
+RUN useradd --create-home advisor
+USER advisor
+
+# The AgentCore HTTP contract: POST /invocations and GET /ping on port 8080.
+EXPOSE 8080
+CMD ["python", "agentcore_app.py"]

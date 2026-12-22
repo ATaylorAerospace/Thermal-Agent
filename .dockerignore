@@ -1,0 +1,11 @@
+.git
+.github
+.env
+app
+docs
+notebooks
+tests
+data
+**/__pycache__
+**/*.pyc
+**/node_modules

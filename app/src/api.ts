@@ -1,4 +1,11 @@
-import type { AdviceResult, AdviseRequest, Meta, SimulationResult } from './types'
+import type {
+  AdviceResult,
+  AdviseRequest,
+  ChatResult,
+  Meta,
+  SimulationResult,
+  StoredMessage,
+} from './types'
 
 const UNREACHABLE =
   'Cannot reach the API server. Start it with: uvicorn src.api:app --port 8500'
@@ -64,4 +71,25 @@ export function runSimulation(
 
 export function requestAdvice(scenario: AdviseRequest): Promise<AdviceResult> {
   return post<AdviceResult>('/api/advise', scenario)
+}
+
+export function sendChatMessage(
+  userId: string,
+  sessionId: string,
+  message: string,
+): Promise<ChatResult> {
+  return post<ChatResult>('/api/chat', {
+    user_id: userId,
+    session_id: sessionId,
+    message,
+  })
+}
+
+export async function fetchChatHistory(
+  userId: string,
+  sessionId: string,
+): Promise<StoredMessage[]> {
+  const query = new URLSearchParams({ user_id: userId, session_id: sessionId })
+  const body = await request<{ messages: StoredMessage[] }>(`/api/chat/history?${query}`)
+  return body.messages
 }

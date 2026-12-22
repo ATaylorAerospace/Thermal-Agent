@@ -1,6 +1,6 @@
 # Core: agent, tools, data store, classifier, web API, tests
-boto3>=1.34.0
-botocore>=1.34.0
+boto3>=1.45.0
+botocore>=1.45.0
 openai>=1.40.0
 datasets>=2.18.0
 pandas>=2.0.0

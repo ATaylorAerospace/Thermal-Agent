@@ -597,6 +597,86 @@ pre {
   overflow-x: auto;
 }
 
+/* ---------- Chat ---------- */
+
+.chat__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+}
+
+.chat__header > div {
+  display: grid;
+  flex: 1 1 18rem;
+  gap: 0.4rem;
+}
+
+.chat__thread {
+  display: grid;
+  gap: 0.9rem;
+  align-content: start;
+  min-height: 12rem;
+  max-height: 34rem;
+  padding: 0.25rem 0.25rem 0.25rem 0;
+  overflow-y: auto;
+}
+
+.chat__empty {
+  max-width: 40rem;
+  color: var(--muted);
+}
+
+.bubble {
+  display: grid;
+  gap: 0.5rem;
+  max-width: min(100%, 44rem);
+  padding: 0.8rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--panel-raised);
+}
+
+.bubble--user {
+  justify-self: end;
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 10%, var(--panel));
+}
+
+.bubble--assistant {
+  justify-self: start;
+}
+
+.bubble__text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.bubble__note {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.card .bubble__author {
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+.bubble .tool-call {
+  background: var(--panel);
+}
+
+.chat__composer {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.chat__privacy {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
 /* ---------- About ---------- */
 
 .about {

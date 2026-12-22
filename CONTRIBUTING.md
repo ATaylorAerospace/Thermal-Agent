@@ -80,7 +80,7 @@ cd app && npm run dev              # web app with hot reload (terminal 2)
 | `tests/` | Pytest test suites |
 | `config/` | YAML configuration files (agent + fine-tuning) |
 | `notebooks/` | Jupyter notebooks for EDA, the agent, and fine-tuning |
-| `scripts/` | Shell scripts for building artifacts and fine-tuning |
+| `scripts/` | Scripts for building artifacts, fine-tuning, and deploying the cloud advisor |
 | `results/` | Model, index & adapter artifacts (gitignored) |
 
 ## Questions?
