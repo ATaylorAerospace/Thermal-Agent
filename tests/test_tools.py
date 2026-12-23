@@ -222,3 +222,31 @@ class TestToolDispatcher:
         for leaked in ("delta_n", "thermal_strain", "allowed_drift_k",
                        "passive_residual_k", "decision_basis"):
             assert leaked not in schema["properties"]
+
+    def test_search_passes_scenario_inputs(self):
+        """Stated scenario values should reach the data store; junk should not."""
+
+        class RecordingStore:
+            def query(self, text, top_k=3, scenario=None):
+                self.call = (text, top_k, scenario)
+                return [{"instrument": "Interferometer", "similarity": 0.9}]
+
+        store = RecordingStore()
+        result = ToolDispatcher(datastore=store).dispatch(
+            "search_thermal_knowledge",
+            {"query": "Silicon Interferometer", "top_k": 2, "set_point_k": 138,
+             "total_dose_krad": "unknown", "delta_n": 0.01},
+        )
+        assert store.call == ("Silicon Interferometer", 2, {"set_point_k": 138.0})
+        assert len(result["scenarios"]) == 1
+
+    def test_search_schema_offers_the_same_inputs_as_the_classifier(self):
+        """Both tools should take the same optional operating conditions."""
+        specs = {t["toolSpec"]["name"]: t["toolSpec"]["inputSchema"]["json"]
+                 for t in ToolDispatcher().tool_specs}
+        search = specs["search_thermal_knowledge"]
+        assert search["required"] == ["query"]
+        for name in ("set_point_k", "excursion_low_k", "excursion_high_k",
+                     "total_dose_krad", "wavelength_stability_required"):
+            assert search["properties"][name] == specs["classify_strategy"]["properties"][name]
+        assert "delta_n" not in search["properties"]

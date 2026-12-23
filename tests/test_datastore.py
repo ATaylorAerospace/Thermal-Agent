@@ -142,3 +142,131 @@ class TestThermalDataStore:
         assert hit["wavelength_stability_required"] == pytest.approx(5.7e-6)
         assert "delta_n" not in hit
         json.dumps(hit)
+
+
+@pytest.fixture
+def tied_df():
+    """Six scenarios that are identical as text and differ only in conditions."""
+    return pd.DataFrame({
+        "material_name": ["Silicon"] * 6 + ["Polymer"],
+        "instrument": ["Interferometer"] * 7,
+        "environment_location": ["Mars Transit"] * 7,
+        "thermal_effect": ["spectral drift"] * 7,
+        "strategy_type": ["Passive", "Active", "Hybrid", "Active", "Passive", "Hybrid", "Hybrid"],
+        "strategy_description": [f"plan {i}" for i in range(7)],
+        "set_point_k": [300.0, 290.0, 80.0, 120.0, 280.0, 100.0, 90.0],
+        "excursion_low_k": [140.0, 130.0, 80.0, 120.0, 150.0, 100.0, 90.0],
+        "excursion_high_k": [300.0, 290.0, 285.0, 295.0, 280.0, 300.0, 290.0],
+        "total_dose_krad": [20.0, 25.0, 200.0, 150.0, 10.0, 3000.0, 180.0],
+        "wavelength_stability_required": [1e-4, 1e-7, 5e-6, 2e-6, 1.5e-4, 1e-6, 4e-6],
+    })
+
+
+class TestScenarioRanking:
+    """Ordering of equally similar scenarios. Author: A Taylor."""
+
+    QUERY = "Silicon Interferometer Mars Transit spectral drift"
+
+    def test_ties_follow_the_stated_conditions(self, tied_df):
+        """Among equal text matches, the closest operating conditions come first."""
+        store = ThermalDataStore().build(tied_df)
+        cold = store.query(self.QUERY, top_k=2, scenario={"set_point_k": 85})
+        warm = store.query(self.QUERY, top_k=2, scenario={"set_point_k": 299})
+
+        assert [hit["strategy_description"] for hit in cold] == ["plan 2", "plan 5"]
+        assert [hit["strategy_description"] for hit in warm] == ["plan 0", "plan 1"]
+        assert cold[0]["similarity"] == pytest.approx(cold[1]["similarity"])
+        assert cold[0]["scenario_match"] >= cold[1]["scenario_match"]
+
+    def test_text_match_still_comes_first(self, tied_df):
+        """Closer conditions must not lift a worse text match above a better one."""
+        store = ThermalDataStore().build(tied_df)
+        # The Polymer row has the closest set point but is a worse text match.
+        hits = store.query(self.QUERY, top_k=6, scenario={"set_point_k": 90})
+        assert all(hit["material_name"] == "Silicon" for hit in hits)
+        hits = store.query(self.QUERY, top_k=7, scenario={"set_point_k": 90})
+        assert hits[-1]["material_name"] == "Polymer"
+
+    def test_exact_conditions_match_fully(self, tied_df):
+        """A stored scenario's own conditions should find it with a full match."""
+        store = ThermalDataStore().build(tied_df)
+        own = tied_df.iloc[3].to_dict()
+        hit = store.query(self.QUERY, top_k=1, scenario=own)[0]
+        assert hit["strategy_description"] == "plan 3"
+        assert hit["scenario_match"] == 1.0
+
+    def test_conditions_are_compared_on_a_common_scale(self, tied_df):
+        """A dose in the thousands must not drown out the other conditions."""
+        store = ThermalDataStore().build(tied_df)
+        hit = store.query(
+            self.QUERY, top_k=1,
+            scenario={"set_point_k": 300, "wavelength_stability_required": 1e-4,
+                      "total_dose_krad": 2900},
+        )[0]
+        assert hit["strategy_description"] == "plan 0"
+
+    def test_without_conditions_ties_keep_dataset_order(self, tied_df):
+        """Text-only ranking should be deterministic and report no scenario_match."""
+        store = ThermalDataStore().build(tied_df)
+        for scenario in (None, {}, {"set_point_k": None}, {"set_point_k": "cold"}):
+            hits = store.query(self.QUERY, top_k=3, scenario=scenario)
+            assert [hit["strategy_description"] for hit in hits] == ["plan 0", "plan 1", "plan 2"]
+            assert all("scenario_match" not in hit for hit in hits)
+
+    def test_missing_stored_value_ranks_behind_a_known_close_one(self, tied_df):
+        """A record without the value should not beat one whose value is close."""
+        df = tied_df.copy()
+        df.loc[0, "set_point_k"] = float("nan")
+        store = ThermalDataStore().build(df)
+        hits = store.query(self.QUERY, top_k=6, scenario={"set_point_k": 290})
+        order = [hit["strategy_description"] for hit in hits]
+        assert order[0] == "plan 1"
+        assert order.index("plan 0") > order.index("plan 4")
+
+    def test_store_without_scenario_columns_ignores_conditions(self, built_store):
+        """Data without the scenario columns should rank by text as before."""
+        hits = built_store.query("Silicon Mars", top_k=3, scenario={"set_point_k": 120})
+        assert len(hits) == 3
+        assert all("scenario_match" not in hit for hit in hits)
+
+    def test_batch_matches_single_with_conditions(self, tied_df):
+        """query_batch should rank exactly like query for each text and scenario."""
+        store = ThermalDataStore().build(tied_df)
+        scenarios = [{"set_point_k": 85}, None, {"total_dose_krad": 3000}]
+        batch = store.query_batch([self.QUERY] * 3, top_k=3, scenarios=scenarios)
+        for scenario, hits in zip(scenarios, batch):
+            assert hits == store.query(self.QUERY, top_k=3, scenario=scenario)
+
+    def test_batch_rejects_mismatched_scenarios(self, tied_df):
+        """One scenario entry is needed per text."""
+        store = ThermalDataStore().build(tied_df)
+        with pytest.raises(ValueError, match="one entry per text"):
+            store.query_batch([self.QUERY, self.QUERY], scenarios=[{}])
+
+    def test_save_load_keeps_scenario_ranking(self, tied_df):
+        """A reloaded store should rank by conditions like the original."""
+        store = ThermalDataStore().build(tied_df)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "store.pkl")
+            store.save(path)
+            loaded = ThermalDataStore().load(path)
+        scenario = {"set_point_k": 85, "total_dose_krad": 190}
+        assert loaded.query(self.QUERY, top_k=3, scenario=scenario) == store.query(
+            self.QUERY, top_k=3, scenario=scenario
+        )
+
+    def test_index_saved_before_scenario_ranking_still_loads(self, tied_df):
+        """An older pickle should load and rank by text only."""
+        import joblib
+
+        store = ThermalDataStore().build(tied_df)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "old.pkl")
+            joblib.dump(
+                {"vectorizer": store.vectorizer, "matrix": store.matrix,
+                 "records": store.records},
+                path,
+            )
+            loaded = ThermalDataStore().load(path)
+        hits = loaded.query(self.QUERY, top_k=2, scenario={"set_point_k": 85})
+        assert [hit["strategy_description"] for hit in hits] == ["plan 0", "plan 1"]

@@ -17,6 +17,42 @@ from src.simulator import ThermalDriftSimulator, normalize_environment
 logger = logging.getLogger(__name__)
 
 
+# Optional operating conditions, accepted by the classifier and the search.
+SCENARIO_PROPERTIES = {
+    "set_point_k": {
+        "type": "number",
+        "description": "Chip operating temperature in Kelvin.",
+    },
+    "excursion_low_k": {
+        "type": "number",
+        "description": (
+            "Coldest temperature the chip reaches when "
+            "uncontrolled, in Kelvin."
+        ),
+    },
+    "excursion_high_k": {
+        "type": "number",
+        "description": (
+            "Warmest temperature the chip reaches when "
+            "uncontrolled, in Kelvin."
+        ),
+    },
+    "total_dose_krad": {
+        "type": "number",
+        "description": (
+            "Mission total ionizing dose behind shielding, "
+            "in krad(Si)."
+        ),
+    },
+    "wavelength_stability_required": {
+        "type": "number",
+        "description": (
+            "Fractional wavelength or phase stability the "
+            "instrument needs, for example 5e-6."
+        ),
+    },
+}
+
 # Bedrock Converse API tool specifications.
 TOOL_SPECS = [
     {
@@ -65,38 +101,7 @@ TOOL_SPECS = [
                         "instrument": {"type": "string"},
                         "environment": {"type": "string"},
                         "thermal_effect": {"type": "string"},
-                        "set_point_k": {
-                            "type": "number",
-                            "description": "Chip operating temperature in Kelvin.",
-                        },
-                        "excursion_low_k": {
-                            "type": "number",
-                            "description": (
-                                "Coldest temperature the chip reaches when "
-                                "uncontrolled, in Kelvin."
-                            ),
-                        },
-                        "excursion_high_k": {
-                            "type": "number",
-                            "description": (
-                                "Warmest temperature the chip reaches when "
-                                "uncontrolled, in Kelvin."
-                            ),
-                        },
-                        "total_dose_krad": {
-                            "type": "number",
-                            "description": (
-                                "Mission total ionizing dose behind shielding, "
-                                "in krad(Si)."
-                            ),
-                        },
-                        "wavelength_stability_required": {
-                            "type": "number",
-                            "description": (
-                                "Fractional wavelength or phase stability the "
-                                "instrument needs, for example 5e-6."
-                            ),
-                        },
+                        **SCENARIO_PROPERTIES,
                     },
                     "required": ["material", "instrument", "environment", "thermal_effect"],
                 }
@@ -107,8 +112,12 @@ TOOL_SPECS = [
         "toolSpec": {
             "name": "search_thermal_knowledge",
             "description": (
-                "Retrieve the most similar prior thermal scenarios and their proven "
-                "mitigation strategies from the scenario data store."
+                "Retrieve the most similar prior thermal scenarios and their "
+                "mitigation strategies from the scenario data store. Many stored "
+                "scenarios match a description equally well, so also pass every "
+                "scenario value the user has stated: equally similar scenarios are "
+                "then ordered by how close their operating conditions are, and each "
+                "result reports a scenario_match from 0 to 1."
             ),
             "inputSchema": {
                 "json": {
@@ -122,6 +131,7 @@ TOOL_SPECS = [
                             "type": "integer",
                             "description": "Number of scenarios to retrieve.",
                         },
+                        **SCENARIO_PROPERTIES,
                     },
                     "required": ["query"],
                 }
@@ -211,5 +221,7 @@ class ToolDispatcher:
             return {"error": "Knowledge data store is not available."}
         raw_top_k = tool_input.get("top_k")
         top_k = 3 if raw_top_k is None else max(1, int(raw_top_k))
-        results = self.datastore.query(tool_input["query"], top_k=top_k)
+        results = self.datastore.query(
+            tool_input["query"], top_k=top_k, scenario=clean_scenario(tool_input)
+        )
         return {"scenarios": results}

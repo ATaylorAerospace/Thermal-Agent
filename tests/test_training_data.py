@@ -158,6 +158,38 @@ class TestBuildExample:
         result = json.loads(messages[4]["content"])
         assert result["scenario_inputs_used"] == ["set_point_k", "total_dose_krad"]
 
+    def test_search_call_passes_scenario_values(self, sample_row):
+        """The knowledge search call should carry the row's stated values."""
+        row = {**sample_row, "set_point_k": 138.0, "delta_n": -0.0058}
+        call = next(c for c in build_example(row)["messages"][2]["tool_calls"]
+                    if c["function"]["name"] == "search_thermal_knowledge")
+        arguments = json.loads(call["function"]["arguments"])
+        assert arguments["set_point_k"] == 138.0
+        assert "delta_n" not in arguments
+
+    def test_trace_does_not_retrieve_its_own_row(self, sample_row):
+        """A row that is in the store must not come back as its own prior case."""
+        rows = [
+            {**sample_row, "set_point_k": 138.0, "total_dose_krad": 200.0,
+             "strategy_type": "Hybrid", "strategy_description": "own"},
+            {**sample_row, "set_point_k": 140.0, "total_dose_krad": 210.0,
+             "strategy_type": "Active", "strategy_description": "neighbour"},
+            {**sample_row, "set_point_k": 299.0, "total_dose_krad": 220.0,
+             "strategy_type": "Passive", "strategy_description": "far"},
+        ]
+        df = pd.DataFrame(rows)
+        store = ThermalDataStore().build(df)
+
+        single = json.loads(build_example(rows[0], datastore=store)["messages"][5]["content"])
+        assert [s["strategy_description"] for s in single["scenarios"]] == ["neighbour"]
+
+        batch = build_examples(df, datastore=store)
+        retrieved = [
+            json.loads(ex["messages"][5]["content"])["scenarios"][0]["strategy_description"]
+            for ex in batch
+        ]
+        assert retrieved == ["neighbour", "own", "neighbour"]
+
     def test_row_without_scenario_values_passes_categories_only(self, sample_row):
         """A row without scenario values should not invent any."""
         messages = build_example(sample_row)["messages"]
