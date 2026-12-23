@@ -116,6 +116,33 @@ def _search_query(row):
     )
 
 
+def _without_self(row, hits, keep=1):
+    """Drop a retrieved scenario that is the row itself, then keep the best.
+
+    A trace built from a row that is also in the store would otherwise
+    retrieve that row, with its own label, as the closest prior case. A real
+    question never finds itself in the store, so the trace should not either.
+
+    Args:
+        row: Scenario row the trace is built from.
+        hits: Retrieved scenarios, best first.
+        keep: Number of scenarios to keep.
+
+    Returns:
+        The first ``keep`` hits that are not the row itself.
+    """
+    own = clean_scenario(row)
+    if not own:
+        return hits[:keep]
+    others = [
+        hit for hit in hits
+        if clean_scenario(hit) != own
+        or any(hit.get(col) != row.get(col) for col in
+               ("instrument", "material_name", "environment_location", "thermal_effect"))
+    ]
+    return others[:keep]
+
+
 def _search_result(row, datastore=None):
     """Return retrieved scenarios; falls back to synthesized if datastore unavailable.
 
@@ -128,8 +155,10 @@ def _search_result(row, datastore=None):
     """
     if datastore is not None:
         try:
-            scenarios = datastore.query(_search_query(row), top_k=1)
-            return {"scenarios": scenarios}
+            hits = datastore.query(
+                _search_query(row), top_k=2, scenario=clean_scenario(row)
+            )
+            return {"scenarios": _without_self(row, hits)}
         except Exception as exc:  # noqa: BLE001
             logger.debug("Data store query failed (%s); using synthesized fallback", exc)
     # Synthesized fallback — single scenario derived from the row itself.
@@ -256,6 +285,7 @@ def build_example(row, classifier=None, datastore=None,
                 "arguments": json.dumps({
                     "query": _search_query(row),
                     "top_k": 1,
+                    **clean_scenario(row),
                 }),
             },
         },
@@ -319,11 +349,15 @@ def _batch_search_results(rows, datastore):
     if datastore is None:
         return None
     try:
-        hits = datastore.query_batch([_search_query(r) for r in rows], top_k=1)
+        hits = datastore.query_batch(
+            [_search_query(r) for r in rows],
+            top_k=2,
+            scenarios=[clean_scenario(r) for r in rows],
+        )
     except Exception as exc:  # noqa: BLE001
         logger.warning("Batch retrieval failed (%s); using per-row path", exc)
         return None
-    return [{"scenarios": h} for h in hits]
+    return [{"scenarios": _without_self(row, h)} for row, h in zip(rows, hits)]
 
 
 def build_examples(df, limit=None, classifier=None, datastore=None):

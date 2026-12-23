@@ -23,11 +23,12 @@
 
 ## 💡 The Problem
 
-Photonic Integrated Circuits (PICs) are the backbone of next generation space probe instruments that operate in deep space — spectrometers, laser communication terminals, waveguide sensor arrays, and photonic signal processors. But space is brutal:
+Photonic Integrated Circuits (PICs) are the backbone of next generation space probe instruments that operate in deep space — laser altimeters, hyperspectral and infrared spectrometers, and interferometers. But space is brutal:
 
 - **🌡️ Spectral drift** — temperature swings shift refractive indices, pushing resonant wavelengths off-target and corrupting measurements
 - **📐 Waveguide misalignment** — differential thermal expansion between chip layers destroys optical coupling, killing signal throughput
 - **💥 Mechanical cracking** — repeated thermal cycling fatigues bonding interfaces and dielectric layers until catastrophic failure
+- **☢️ Radiation heating** — deep-space radiation causes localized heating spots and instability
 
 A spectrometer on a Jovian probe faces **180 K temperature swings**. An optical link in the outer solar system endures **240 K**. The wrong mitigation strategy means mission failure.
 
@@ -43,7 +44,7 @@ This project pairs **deterministic physics** with an **agent that reasons over a
 | 🤖 **Tool-Using Agent** | Reasons over the scenario and calls tools via a pluggable backend | ✅ Live |
 | ☁️ **Bedrock Backend** | Managed foundation model via the Converse API | ✅ Live |
 | 🧠 **Open-Weight Backend** | Self-hosted Llama 3.3 / Qwen2.5 fine-tuned with QLoRA, served as GGUF | ✅ Live |
-| 📚 **Scenario Data Store** | Retrieves similar prior cases from the 40K-scenario knowledge base | ✅ Live |
+| 📚 **Scenario Data Store** | Retrieves similar prior cases from the 40K-scenario knowledge base, closest operating conditions first | ✅ Live |
 | 📊 **XGBoost Classifier** | Passive / Active / Hybrid prediction from the scenario's categories and operating conditions | ✅ Live |
 | ☁️ **Cloud Advisor** | Multi-turn chat with per-user memory on Amazon Bedrock AgentCore with Amazon Ergo | ⏸️ Off until deployed |
 | 🖥️ **React + Vite Web App** | Interactive two-mode app (physics + agentic advisor) served by a FastAPI API | ✅ Live |
@@ -235,11 +236,32 @@ from src.datastore import ThermalDataStore
 
 store = ThermalDataStore.from_huggingface()  # or .load("results/thermal_datastore.pkl")
 
-for hit in store.query("Indium Phosphide infrared spectrometer Jovian spectral drift", top_k=3):
-    print(f"{hit['similarity']:.3f}  {hit['instrument']} → {hit['strategy_description']}")
-    # Each hit also carries the conditions the strategy was chosen under:
-    print(f"   set point {hit['set_point_k']} K, dose {hit['total_dose_krad']} krad(Si)")
+query = "Silicon interferometer Mars Transit spectral drift"
+
+# About 156 stored scenarios share each combination of instrument, material,
+# environment, and effect, so they all match this text equally well. State the
+# operating conditions (any subset) to get the ones closest to your case first.
+hits = store.query(
+    query,
+    top_k=3,
+    scenario={
+        "set_point_k": 299,
+        "excursion_low_k": 137,
+        "excursion_high_k": 299,
+        "total_dose_krad": 22,
+        "wavelength_stability_required": 1.2e-7,
+    },
+)
+for hit in hits:
+    print(f"{hit['scenario_match']:.2f}  {hit['strategy_type']:7s} "
+          f"set point {hit['set_point_k']} K, dose {hit['total_dose_krad']} krad(Si), "
+          f"stability {hit['wavelength_stability_required']:.2e}")
+# 0.97  Active  set point 297.3 K, dose 19.6 krad(Si), stability 1.22e-07
+# 0.97  Active  set point 299.6 K, dose 22.8 krad(Si), stability 2.37e-07
+# 0.95  Active  set point 300.0 K, dose 17.7 krad(Si), stability 2.26e-07
 ```
+
+Text similarity always comes first: closer conditions never lift a worse text match above a better one. `scenario_match` runs from 0 to 1 and compares each condition by its percentile within the dataset, so a dose spanning three decades and a temperature spanning 250 K count equally. Without a `scenario`, equally similar results keep the dataset's order — for this query that returns three cold-bench Hybrid cases, which say little about a warm chip.
 
 ### 3. XGBoost Strategy Prediction
 
@@ -303,7 +325,7 @@ print(result["tool_calls"])    # every tool the agent invoked, with inputs + res
 bash scripts/build_index.sh
 ```
 
-Both artifacts are built from the pinned dataset revision. The classifier prints its report on an 80/20 holdout:
+Both artifacts are built from the pinned dataset revision. The index stores each scenario's operating conditions next to its text, so an index built before this change ranks by text only until it is rebuilt. The classifier prints its report on an 80/20 holdout:
 
 | Inputs given | Holdout accuracy |
 |---|:---:|
@@ -335,7 +357,7 @@ pip install -r requirements-finetune.txt
 bash scripts/finetune_pipeline.sh
 ```
 
-Traces built from version 1 of the dataset are out of date: rerun the pipeline after rebuilding the artifacts. Each trace states the row's operating conditions in the question and passes them to `classify_strategy`, so the fine-tuned model learns to do the same. Each trace ends with the row's `strategy_description`, of which the dataset has 17, so a model fine-tuned on these traces alone will learn that answer structure.
+Traces built from version 1 of the dataset are out of date: rerun the pipeline after rebuilding the artifacts. Each trace states the row's operating conditions in the question and passes them to `classify_strategy` and `search_thermal_knowledge`, so the fine-tuned model learns to do the same. A trace never retrieves its own row as the prior case. Each trace ends with the row's `strategy_description`, of which the dataset has 17, so a model fine-tuned on these traces alone will learn that answer structure.
 
 | Stage | Module | Output |
 |-------|--------|--------|
@@ -482,13 +504,13 @@ Thermal-Agent/
 Computes **refractive index shift** (Δn = dn/dT × ΔT) and **mechanical strain** (ε = α × ΔT) for any material-environment pair. Uses one sourced room-temperature constant per material, classifies risk as **Low → Moderate → High → Critical** on the magnitudes, and maps to a strategy hint. Exposed to the agent as the `simulate_thermal_drift` tool.
 
 ### 📚 Scenario Data Store (`src/datastore.py`)
-Indexes the 40K HuggingFace scenarios with TF-IDF and retrieves the most similar prior cases by cosine similarity. Each result carries the mitigation text and the scenario's set point, excursion, dose, and required stability. Backend-agnostic — swappable for Amazon Bedrock Knowledge Bases in production. Exposed as the `search_thermal_knowledge` tool.
+Indexes the 40K HuggingFace scenarios with TF-IDF and retrieves the most similar prior cases by cosine similarity. Scenarios that match the text equally well are ordered by how close their operating conditions are to the ones stated. Each result carries the mitigation text and the scenario's set point, excursion, dose, and required stability. Backend-agnostic — swappable for Amazon Bedrock Knowledge Bases in production. Exposed as the `search_thermal_knowledge` tool.
 
 ### 🛠️ Agent Tools (`src/tools.py`)
-Bedrock Converse tool specifications plus a `ToolDispatcher` that routes each tool call to the simulator, classifier, or data store. Tools backed by a missing artifact degrade gracefully.
+Bedrock Converse tool specifications plus a `ToolDispatcher` that routes each tool call to the simulator, classifier, or data store. The classifier and the search take the same five optional operating conditions. Tools backed by a missing artifact degrade gracefully.
 
 ### 🤖 Thermal Agent (`src/agent.py`)
-A tool-using agent that runs a reason-act loop — requesting tools, feeding results back, and iterating — until it returns a grounded recommendation along with the full trace of tool calls. The model backend is pluggable (`provider: bedrock | local`), the loop's turn budget is set via `agent.max_turns` in the config, and environment variables can override the model/endpoint settings for deployment.
+A tool-using agent that runs a reason-act loop — requesting tools, feeding results back, and iterating — until it returns a grounded recommendation along with the full trace of tool calls. Its system prompt tells it to pass any operating conditions the user states to the classifier and the search. The model backend is pluggable (`provider: bedrock | local`), the loop's turn budget is set via `agent.max_turns` in the config, and environment variables can override the model/endpoint settings for deployment.
 
 ### 🧠 Open-Weight Backend & Fine-Tuning (`src/backends.py`, `src/training_data.py`, `src/finetune.py`, `src/quantize.py`)
 `LocalToolBackend` runs a self-hosted, QLoRA-fine-tuned Llama 3.3 / Qwen2.5 model (exported to GGUF) behind an OpenAI-compatible endpoint, translating Bedrock Converse ↔ OpenAI tool-calling so it drops straight into the agent loop. The fine-tuning trio builds agentic SFT traces, runs 4-bit QLoRA, and merges + quantizes the adapter to GGUF.

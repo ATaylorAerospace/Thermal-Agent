@@ -18,8 +18,11 @@ from pathlib import Path
 
 import joblib
 import numpy as np
+import pandas as pd
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
+
+from src.dataset import SCENARIO_COLUMNS, clean_scenario
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +39,10 @@ RESULT_COLUMNS = TEXT_COLUMNS + [
     "total_dose_krad",
     "wavelength_stability_required",
 ]
+# Text similarities closer than this count as a tie.
+TIE_TOLERANCE = 1e-9
+# Distance charged for a scenario value the stored row does not have.
+UNKNOWN_DISTANCE = 0.5
 
 
 class ThermalDataStore:
@@ -43,6 +50,12 @@ class ThermalDataStore:
 
     Indexes scenario records with TF-IDF and returns the most similar prior
     scenarios for a free-text query. Acts as the agent's knowledge base.
+
+    Many stored scenarios share the same instrument, material, environment
+    and thermal effect, so they match a query equally well as text. When the
+    caller also states operating conditions (set point, temperature limits,
+    dose, required stability), equally similar scenarios are ordered by how
+    close their conditions are. Without them, ties keep the dataset's order.
 
     Author: A Taylor
     """
@@ -52,6 +65,10 @@ class ThermalDataStore:
         self.vectorizer = TfidfVectorizer(stop_words="english")
         self.matrix = None
         self.records = None  # list[dict] of scenario metadata
+        # Operating conditions per record, as each value's percentile within
+        # its column (NaN where missing), and the sorted values they came from.
+        self.scenario_percentiles = None
+        self.scenario_sorted = None
 
     @staticmethod
     def _texts_from_df(df):
@@ -75,17 +92,100 @@ class ThermalDataStore:
         return combined.str.split().str.join(" ").tolist()
 
     @staticmethod
-    def _top_k_indices(scores, top_k):
-        """Return indices of the top_k scores in descending order.
+    def _percentile(sorted_values, values):
+        """Return the position of values within a sorted column, from 0 to 1.
 
-        Uses argpartition (O(n)) instead of a full argsort (O(n log n)) —
-        it only sorts the k winners, not the whole corpus.
+        Percentiles make the five conditions comparable: a dose spanning three
+        decades and a temperature spanning 250 K both become a 0-to-1 scale.
+        Equal values always get the same percentile.
+        """
+        if len(sorted_values) == 0:
+            return np.full(np.shape(values), np.nan)
+        left = np.searchsorted(sorted_values, values, side="left")
+        right = np.searchsorted(sorted_values, values, side="right")
+        return (left + right) / (2.0 * len(sorted_values))
+
+    def _index_scenarios(self, df):
+        """Store each record's operating conditions for tie-breaking."""
+        self.scenario_sorted = []
+        percentiles = np.full((len(df), len(SCENARIO_COLUMNS)), np.nan)
+        for j, col in enumerate(SCENARIO_COLUMNS):
+            if col not in df.columns:
+                self.scenario_sorted.append(np.empty(0))
+                continue
+            values = pd.to_numeric(df[col], errors="coerce").to_numpy(dtype=float)
+            known = np.isfinite(values)
+            sorted_values = np.sort(values[known])
+            self.scenario_sorted.append(sorted_values)
+            percentiles[known, j] = self._percentile(sorted_values, values[known])
+        self.scenario_percentiles = percentiles
+
+    def _usable_scenario(self, scenario):
+        """Return the stated conditions this store can compare, as {column index: value}."""
+        if self.scenario_percentiles is None:
+            return {}
+        cleaned = clean_scenario(scenario)
+        return {
+            j: cleaned[col]
+            for j, col in enumerate(SCENARIO_COLUMNS)
+            if col in cleaned and len(self.scenario_sorted[j]) > 0
+        }
+
+    def _scenario_distance(self, usable, indices):
+        """Mean percentile distance between the stated conditions and some records.
+
+        Args:
+            usable: Result of _usable_scenario (must not be empty).
+            indices: Record indices to score.
+
+        Returns:
+            Array of distances from 0 (same conditions) to 1, one per index.
+        """
+        total = np.zeros(len(indices))
+        for j, value in usable.items():
+            stored = self.scenario_percentiles[indices, j]
+            gap = np.abs(stored - self._percentile(self.scenario_sorted[j], value))
+            total += np.where(np.isnan(stored), UNKNOWN_DISTANCE, gap)
+        # Rounded so equal gaps tie exactly instead of on floating-point noise.
+        return np.round(total / len(usable), 9)
+
+    def _rank(self, scores, top_k, usable):
+        """Pick the top_k records: best text match first, then closest conditions.
+
+        Args:
+            scores: Text similarity of the query to every record.
+            top_k: Number of records to return.
+            usable: Result of _usable_scenario; empty for text-only ranking.
+
+        Returns:
+            Tuple of (record indices in rank order, their scenario distances
+            or None when no conditions were compared).
         """
         if top_k <= 0 or scores.shape[0] == 0:
-            return np.empty(0, dtype=int)
+            return np.empty(0, dtype=int), None
         top_k = min(top_k, scores.shape[0])
-        idx = np.argpartition(scores, -top_k)[-top_k:]
-        return idx[np.argsort(scores[idx])[::-1]]
+        # Everything that could make the cut, including all records tied with
+        # the last place. A partition (O(n)) finds the cut-off score.
+        cutoff = np.partition(scores, -top_k)[-top_k]
+        candidates = np.flatnonzero(scores >= cutoff - TIE_TOLERANCE)
+        tie_group = -np.round(scores[candidates] / TIE_TOLERANCE)
+        distance = self._scenario_distance(usable, candidates) if usable else None
+        # Last key sorts first: text match, then conditions, then dataset order.
+        keys = (candidates, tie_group) if distance is None else (candidates, distance, tie_group)
+        order = np.lexsort(keys)[:top_k]
+        return candidates[order], (None if distance is None else distance[order])
+
+    def _hits(self, scores, top_k, usable):
+        """Build the result records for one query."""
+        indices, distances = self._rank(scores, top_k, usable)
+        hits = []
+        for position, idx in enumerate(indices):
+            record = dict(self.records[idx])
+            record["similarity"] = float(scores[idx])
+            if distances is not None:
+                record["scenario_match"] = round(1.0 - float(distances[position]), 4)
+            hits.append(record)
+        return hits
 
     def build(self, df):
         """Build the TF-IDF index from a DataFrame of scenarios.
@@ -106,15 +206,20 @@ class ThermalDataStore:
 
         available = [c for c in RESULT_COLUMNS if c in df.columns]
         self.records = df[available].to_dict(orient="records")
+        self._index_scenarios(df)
         logger.info("Built data store index over %d scenarios", len(self.records))
         return self
 
-    def query(self, text, top_k=3):
+    def query(self, text, top_k=3, scenario=None):
         """Retrieve the most similar scenarios for a free-text query.
 
         Args:
             text: Free-text description of the scenario to match.
             top_k: Number of scenarios to return.
+            scenario: Optional dict with any of the operating conditions in
+                src.dataset.SCENARIO_COLUMNS. Scenarios that match the text
+                equally well are then ordered by how close their conditions
+                are, and each result carries a 'scenario_match' from 0 to 1.
 
         Returns:
             List of dicts, each a scenario record plus a 'similarity' score,
@@ -130,15 +235,9 @@ class ThermalDataStore:
 
         query_vec = self.vectorizer.transform([text])
         scores = cosine_similarity(query_vec, self.matrix)[0]
+        return self._hits(scores, top_k, self._usable_scenario(scenario))
 
-        results = []
-        for idx in self._top_k_indices(scores, top_k):
-            record = dict(self.records[idx])
-            record["similarity"] = float(scores[idx])
-            results.append(record)
-        return results
-
-    def query_batch(self, texts, top_k=3, chunk_size=256):
+    def query_batch(self, texts, top_k=3, chunk_size=256, scenarios=None):
         """Retrieve similar scenarios for many queries in vectorized chunks.
 
         Each chunk is a single sparse matrix product against the index —
@@ -149,6 +248,8 @@ class ThermalDataStore:
             texts: List of free-text scenario descriptions.
             top_k: Number of scenarios to return per query.
             chunk_size: Number of queries scored per chunk.
+            scenarios: Optional list, one entry per text, of operating
+                conditions as accepted by query().
 
         Returns:
             List with one entry per query, each a list of scenario dicts with
@@ -156,12 +257,15 @@ class ThermalDataStore:
 
         Raises:
             RuntimeError: If the store has not been built or loaded.
-            ValueError: If chunk_size is not a positive integer.
+            ValueError: If chunk_size is not a positive integer, or scenarios
+                does not have one entry per text.
         """
         if self.matrix is None or self.records is None:
             raise RuntimeError("Data store is empty. Call build() or load() first.")
         if chunk_size <= 0:
             raise ValueError("chunk_size must be a positive integer.")
+        if scenarios is not None and len(scenarios) != len(texts):
+            raise ValueError("scenarios must have one entry per text.")
         if top_k <= 0:
             return [[] for _ in texts]
 
@@ -170,13 +274,9 @@ class ThermalDataStore:
             chunk = texts[start:start + chunk_size]
             query_mat = self.vectorizer.transform(chunk)
             score_block = cosine_similarity(query_mat, self.matrix)
-            for scores in score_block:
-                hits = []
-                for idx in self._top_k_indices(scores, top_k):
-                    record = dict(self.records[idx])
-                    record["similarity"] = float(scores[idx])
-                    hits.append(record)
-                results.append(hits)
+            for offset, scores in enumerate(score_block):
+                scenario = scenarios[start + offset] if scenarios is not None else None
+                results.append(self._hits(scores, top_k, self._usable_scenario(scenario)))
         return results
 
     def save(self, path):
@@ -188,7 +288,13 @@ class ThermalDataStore:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         joblib.dump(
-            {"vectorizer": self.vectorizer, "matrix": self.matrix, "records": self.records},
+            {
+                "vectorizer": self.vectorizer,
+                "matrix": self.matrix,
+                "records": self.records,
+                "scenario_percentiles": self.scenario_percentiles,
+                "scenario_sorted": self.scenario_sorted,
+            },
             path,
         )
         logger.info("Data store saved to %s", path)
@@ -206,6 +312,9 @@ class ThermalDataStore:
         self.vectorizer = data["vectorizer"]
         self.matrix = data["matrix"]
         self.records = data["records"]
+        # An index saved before scenario ranking existed ranks by text only.
+        self.scenario_percentiles = data.get("scenario_percentiles")
+        self.scenario_sorted = data.get("scenario_sorted")
         logger.info("Data store loaded from %s (%d scenarios)", path, len(self.records))
         return self
 
