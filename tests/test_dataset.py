@@ -11,7 +11,15 @@ import pandas as pd
 import pytest
 
 from src import dataset
-from src.dataset import DATASET_REVISION, DEFAULT_DATASET, load_scenarios, resolve_dataset
+from src.dataset import (
+    DATASET_REVISION,
+    DEFAULT_DATASET,
+    SCENARIO_COLUMNS,
+    clean_scenario,
+    describe_scenario,
+    load_scenarios,
+    resolve_dataset,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -66,3 +74,37 @@ class TestResolveDataset:
             "name": DEFAULT_DATASET, "split": "train", "revision": DATASET_REVISION,
         }
         assert list(df["material_name"]) == ["Silicon"]
+
+
+class TestScenarioInputs:
+    """The scenario values a user can state. Author: A Taylor."""
+
+    def test_computed_columns_are_not_inputs(self):
+        """Columns that largely determine the label must not be offered as inputs."""
+        assert SCENARIO_COLUMNS == [
+            "set_point_k", "excursion_low_k", "excursion_high_k",
+            "total_dose_krad", "wavelength_stability_required",
+        ]
+
+    def test_clean_scenario_keeps_usable_numbers(self):
+        """Missing, non-numeric and non-finite values should be dropped."""
+        cleaned = clean_scenario({
+            "set_point_k": "138",
+            "excursion_low_k": None,
+            "excursion_high_k": float("nan"),
+            "total_dose_krad": float("inf"),
+            "wavelength_stability_required": 5.7e-6,
+            "delta_n": 0.01,
+            "instrument": "Interferometer",
+        })
+        assert cleaned == {"set_point_k": 138.0, "wavelength_stability_required": 5.7e-6}
+        assert clean_scenario(None) == {}
+        assert clean_scenario({"set_point_k": True}) == {}
+
+    def test_describe_scenario_states_values_with_units(self):
+        """Each given value should become one labeled line."""
+        assert describe_scenario({"set_point_k": 138.0, "total_dose_krad": 3000}) == [
+            "Chip set point: 138 K",
+            "Total ionizing dose: 3000 krad(Si)",
+        ]
+        assert describe_scenario({}) == []

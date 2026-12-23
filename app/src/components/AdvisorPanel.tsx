@@ -3,11 +3,31 @@ import type { FormEvent } from 'react'
 import Markdown from 'react-markdown'
 
 import { requestAdvice } from '../api'
-import { sentenceCase } from '../lib/format'
-import type { AdviceResult, Meta } from '../types'
+import { parseOptionalNumber, sentenceCase } from '../lib/format'
+import type { AdviceResult, AdviseRequest, Meta, ScenarioField } from '../types'
 import { ToolCallCard } from './ToolCallCard'
 
 const CONTEXT_LIMIT = 2000
+
+const SCENARIO_FIELDS: Array<{ name: ScenarioField; label: string; placeholder: string }> = [
+  { name: 'set_point_k', label: 'Chip set point (K)', placeholder: 'e.g. 138' },
+  { name: 'excursion_low_k', label: 'Coldest uncontrolled temperature (K)', placeholder: 'e.g. 95' },
+  { name: 'excursion_high_k', label: 'Warmest uncontrolled temperature (K)', placeholder: 'e.g. 284' },
+  { name: 'total_dose_krad', label: 'Total ionizing dose (krad(Si))', placeholder: 'e.g. 200' },
+  {
+    name: 'wavelength_stability_required',
+    label: 'Required fractional wavelength stability',
+    placeholder: 'e.g. 5.7e-6',
+  },
+]
+
+const NO_SCENARIO: Record<ScenarioField, string> = {
+  set_point_k: '',
+  excursion_low_k: '',
+  excursion_high_k: '',
+  total_dose_krad: '',
+  wavelength_stability_required: '',
+}
 
 export function AdvisorPanel({ meta }: { meta: Meta }) {
   const [instrument, setInstrument] = useState(meta.instruments[0] ?? '')
@@ -15,25 +35,35 @@ export function AdvisorPanel({ meta }: { meta: Meta }) {
   const [environment, setEnvironment] = useState(meta.environments[0] ?? '')
   const [thermalEffect, setThermalEffect] = useState(meta.thermal_effects[0] ?? '')
   const [context, setContext] = useState('')
+  const [scenario, setScenario] = useState(NO_SCENARIO)
   const [result, setResult] = useState<AdviceResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [running, setRunning] = useState(false)
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
-    setRunning(true)
     setError(null)
     setResult(null)
+
+    const request: AdviseRequest = {
+      instrument,
+      material,
+      environment,
+      thermal_effect: thermalEffect,
+      additional_context: context,
+    }
+    for (const field of SCENARIO_FIELDS) {
+      const value = parseOptionalNumber(scenario[field.name])
+      if (value === null) {
+        setError(`${field.label} must be a number, or left blank.`)
+        return
+      }
+      if (value !== undefined) request[field.name] = value
+    }
+
+    setRunning(true)
     try {
-      setResult(
-        await requestAdvice({
-          instrument,
-          material,
-          environment,
-          thermal_effect: thermalEffect,
-          additional_context: context,
-        }),
-      )
+      setResult(await requestAdvice(request))
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'The agent run failed.')
     } finally {
@@ -97,6 +127,31 @@ export function AdvisorPanel({ meta }: { meta: Meta }) {
             </select>
           </label>
         </div>
+
+        <fieldset className="fieldset">
+          <legend>Operating conditions (optional)</legend>
+          <p className="fieldset__note">
+            The right strategy depends on these as well as on the four choices above. Fill in
+            what you know; the classifier uses whichever values you give.
+          </p>
+          <div className="field-grid">
+            {SCENARIO_FIELDS.map((field) => (
+              <label key={field.name} className="field">
+                <span>{field.label}</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  value={scenario[field.name]}
+                  placeholder={field.placeholder}
+                  onChange={(event) =>
+                    setScenario((current) => ({ ...current, [field.name]: event.target.value }))
+                  }
+                />
+              </label>
+            ))}
+          </div>
+        </fieldset>
 
         <label className="field">
           <span>Additional context (optional)</span>

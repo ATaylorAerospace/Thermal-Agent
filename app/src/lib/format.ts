@@ -63,3 +63,14 @@ export function readProbabilities(value: unknown): Array<[string, number]> | nul
   if (entries.length === 0) return null
   return entries.sort((a, b) => b[1] - a[1])
 }
+
+/**
+ * Read an optional numeric form field. Blank means "not given" (undefined);
+ * text that is not a finite number is null, so the caller can flag it.
+ */
+export function parseOptionalNumber(text: string): number | undefined | null {
+  const trimmed = text.trim()
+  if (trimmed === '') return undefined
+  const value = Number(trimmed)
+  return Number.isFinite(value) ? value : null
+}

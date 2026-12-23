@@ -5,6 +5,7 @@ import {
   formatPowerOfTen,
   formatSci,
   logFraction,
+  parseOptionalNumber,
   readProbabilities,
   sentenceCase,
 } from './format'
@@ -78,5 +79,23 @@ describe('sentenceCase', () => {
       'Temperature-induced drift in SU-8',
     )
     expect(sentenceCase('')).toBe('')
+  })
+})
+
+describe('parseOptionalNumber', () => {
+  it('treats a blank field as not given', () => {
+    expect(parseOptionalNumber('')).toBeUndefined()
+    expect(parseOptionalNumber('   ')).toBeUndefined()
+  })
+
+  it('reads plain and scientific notation', () => {
+    expect(parseOptionalNumber('138')).toBe(138)
+    expect(parseOptionalNumber(' 5.7e-6 ')).toBeCloseTo(5.7e-6)
+    expect(parseOptionalNumber('0')).toBe(0)
+  })
+
+  it('flags text that is not a finite number', () => {
+    expect(parseOptionalNumber('cold')).toBeNull()
+    expect(parseOptionalNumber('1e999')).toBeNull()
   })
 })

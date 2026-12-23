@@ -26,8 +26,9 @@ from botocore.config import Config
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
+from src.dataset import describe_scenario
 from src.memory import SESSION_ID_PATTERN, USER_ID_PATTERN, AgentCoreMemory
 from src.simulator import (
     ENVIRONMENT_DELTA_T,
@@ -103,6 +104,43 @@ class AdviseRequest(BaseModel):
     environment: str = Field(min_length=1, max_length=100)
     thermal_effect: str = Field(min_length=1, max_length=100)
     additional_context: str = Field(default="", max_length=2000)
+    # Optional scenario values. The classifier uses whichever are given.
+    set_point_k: float | None = Field(
+        default=None, gt=0, le=2000, description="Chip operating temperature in Kelvin."
+    )
+    excursion_low_k: float | None = Field(
+        default=None, gt=0, le=2000,
+        description="Coldest uncontrolled chip temperature in Kelvin.",
+    )
+    excursion_high_k: float | None = Field(
+        default=None, gt=0, le=2000,
+        description="Warmest uncontrolled chip temperature in Kelvin.",
+    )
+    total_dose_krad: float | None = Field(
+        default=None, ge=0, le=1e6, description="Total ionizing dose in krad(Si)."
+    )
+    wavelength_stability_required: float | None = Field(
+        default=None, gt=0, le=1,
+        description="Fractional wavelength stability the instrument needs.",
+    )
+
+    @model_validator(mode="after")
+    def _excursion_brackets_set_point(self):
+        """Reject temperature limits that contradict each other."""
+        low, high, set_point = self.excursion_low_k, self.excursion_high_k, self.set_point_k
+        if low is not None and high is not None and low > high:
+            raise ValueError(
+                "The coldest uncontrolled temperature must not be above the warmest."
+            )
+        if set_point is not None and low is not None and set_point < low:
+            raise ValueError(
+                "The chip set point must not be below the coldest uncontrolled temperature."
+            )
+        if set_point is not None and high is not None and set_point > high:
+            raise ValueError(
+                "The chip set point must not be above the warmest uncontrolled temperature."
+            )
+        return self
 
 
 class ChatRequest(BaseModel):
@@ -162,6 +200,8 @@ def build_query(request):
         f"Environment: {request.environment}\n"
         f"Thermal Effect: {request.thermal_effect}\n"
     )
+    for line in describe_scenario(request.model_dump()):
+        query += line + "\n"
     context = request.additional_context.strip()
     if context:
         query += f"Additional Context: {context}\n"

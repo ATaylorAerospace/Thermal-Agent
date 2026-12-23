@@ -140,6 +140,34 @@ class TestBuildExample:
         sim_msg = example["messages"][3]
         assert "error" in json.loads(sim_msg["content"])
 
+    def test_scenario_values_are_stated_and_passed(self, sample_row):
+        """A row's scenario values should be in the question and the classifier call."""
+        row = {**sample_row, "set_point_k": 138.0, "total_dose_krad": 200.0,
+               "excursion_low_k": float("nan"), "delta_n": -0.0058}
+        messages = build_example(row)["messages"]
+
+        assert "Chip set point: 138 K" in messages[1]["content"]
+        assert "Total ionizing dose: 200 krad(Si)" in messages[1]["content"]
+        call = next(c for c in messages[2]["tool_calls"]
+                    if c["function"]["name"] == "classify_strategy")
+        arguments = json.loads(call["function"]["arguments"])
+        assert arguments["set_point_k"] == 138.0
+        assert arguments["total_dose_krad"] == 200.0
+        assert "excursion_low_k" not in arguments
+        assert "delta_n" not in arguments
+        result = json.loads(messages[4]["content"])
+        assert result["scenario_inputs_used"] == ["set_point_k", "total_dose_krad"]
+
+    def test_row_without_scenario_values_passes_categories_only(self, sample_row):
+        """A row without scenario values should not invent any."""
+        messages = build_example(sample_row)["messages"]
+        assert "set point" not in messages[1]["content"].lower()
+        call = next(c for c in messages[2]["tool_calls"]
+                    if c["function"]["name"] == "classify_strategy")
+        assert set(json.loads(call["function"]["arguments"])) == {
+            "material", "instrument", "environment", "thermal_effect",
+        }
+
     def test_dataset_environment_name_is_simulated(self, sample_row):
         """The dataset's outer-solar-system name should get a real simulator result."""
         row = dict(sample_row)

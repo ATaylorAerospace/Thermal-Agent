@@ -112,3 +112,125 @@ class TestStrategyClassifier:
                 "Outer Solar System", "Coupling Loss"
             )
             assert original == restored
+
+
+@pytest.fixture(scope="module")
+def scenario_df():
+    """Rows whose label depends on a numeric input the categories cannot see.
+
+    The strategy is Hybrid on a cold chip and Passive on a warm one, whatever
+    the categories are, so the categories alone are uninformative.
+    """
+    rng = np.random.default_rng(0)
+    n = 600
+    cold = rng.random(n) < 0.5
+    return pd.DataFrame({
+        "material_name": rng.choice(["Silicon", "Polymer"], n),
+        "instrument": rng.choice(["Interferometer", "Infrared Spectrometer"], n),
+        "environment_location": rng.choice(["Mars Transit", "Jovian System"], n),
+        "thermal_effect": rng.choice(["drift", "cracking"], n),
+        "set_point_k": np.where(cold, rng.uniform(60, 150, n), rng.uniform(273, 303, n)),
+        "excursion_low_k": rng.uniform(40, 60, n),
+        "excursion_high_k": rng.uniform(303, 320, n),
+        "total_dose_krad": rng.uniform(1, 300, n),
+        "wavelength_stability_required": rng.uniform(1e-7, 1e-4, n),
+        "delta_n": rng.uniform(0, 0.1, n),  # computed column: must stay unused
+        "strategy_type": np.where(cold, "Hybrid", "Passive"),
+    })
+
+
+@pytest.fixture(scope="module")
+def scenario_classifier(scenario_df):
+    """A classifier trained with the numeric scenario inputs."""
+    clf = StrategyClassifier()
+    clf.accuracy = clf.train(scenario_df)
+    return clf
+
+
+class TestScenarioInputs:
+    """Numeric scenario inputs next to the categories. Author: A Taylor."""
+
+    ARGS = ("Silicon", "Interferometer", "Mars Transit", "drift")
+
+    def test_numeric_inputs_are_statable_values_only(self, scenario_classifier):
+        """The model takes the five statable inputs, never a computed column."""
+        assert scenario_classifier.numeric_cols == [
+            "set_point_k", "excursion_low_k", "excursion_high_k",
+            "total_dose_krad", "wavelength_stability_required",
+        ]
+        assert "delta_n" not in StrategyClassifier.NUMERIC_COLS
+
+    def test_training_without_numeric_columns_uses_categories_only(self, trained_classifier):
+        """Data without the scenario columns should give a category-only model."""
+        assert trained_classifier.numeric_cols == []
+        result = trained_classifier.predict(
+            "Silicon", "Spectrometer", "Mars Transit", "Spectral Drift",
+            scenario={"set_point_k": 120},
+        )
+        assert result in {"Passive", "Active", "Hybrid"}
+
+    def test_scenario_input_changes_the_prediction(self, scenario_classifier):
+        """The same categories should resolve differently for a cold and a warm chip."""
+        cold = scenario_classifier.predict(*self.ARGS, scenario={"set_point_k": 90})
+        warm = scenario_classifier.predict(*self.ARGS, scenario={"set_point_k": 295})
+        assert (cold, warm) == ("Hybrid", "Passive")
+
+    def test_reports_accuracy_with_and_without_inputs(self, scenario_classifier):
+        """Training should report both holdout figures, and the inputs should help."""
+        accuracy = scenario_classifier.accuracy
+        assert accuracy["all_inputs"] > 0.95
+        assert accuracy["categories_only"] < 0.75
+
+    def test_missing_inputs_give_an_undecided_prediction(self, scenario_classifier):
+        """With no numeric input the model should not lean hard either way."""
+        proba = scenario_classifier.predict_proba(*self.ARGS)
+        assert abs(sum(proba.values()) - 1.0) < 1e-6
+        assert max(proba.values()) < 0.8
+        same = scenario_classifier.predict_proba(
+            *self.ARGS, scenario={"set_point_k": None, "total_dose_krad": "unknown"}
+        )
+        assert same == proba
+
+    def test_batch_matches_single_with_scenario_inputs(
+        self, scenario_classifier, scenario_df
+    ):
+        """The batch path should use the numeric columns like the per-row path."""
+        subset = scenario_df.head(5)
+        batch = scenario_classifier.predict_proba_batch(subset)
+        for (_, row), proba in zip(subset.iterrows(), batch):
+            single = scenario_classifier.predict_proba(
+                row["material_name"], row["instrument"],
+                row["environment_location"], row["thermal_effect"],
+                scenario=row.to_dict(),
+            )
+            for cls in single:
+                assert abs(single[cls] - proba[cls]) < 1e-6
+
+    def test_save_load_keeps_scenario_inputs(self, scenario_classifier):
+        """A reloaded model should still take the numeric inputs."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "model.pkl")
+            scenario_classifier.save(path)
+            loaded = StrategyClassifier()
+            loaded.load(path)
+        assert loaded.numeric_cols == scenario_classifier.numeric_cols
+        assert loaded.predict(*self.ARGS, scenario={"set_point_k": 90}) == "Hybrid"
+
+    def test_model_saved_before_scenario_inputs_still_loads(self, trained_classifier):
+        """A pickle without the numeric_cols entry should load as category-only."""
+        import joblib
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "old.pkl")
+            joblib.dump({
+                "model": trained_classifier.model,
+                "encoders": trained_classifier.encoders,
+                "target_encoder": trained_classifier.target_encoder,
+            }, path)
+            loaded = StrategyClassifier()
+            loaded.load(path)
+        assert loaded.numeric_cols == []
+        assert loaded.predict(
+            "Silicon", "Spectrometer", "Mars Transit", "Spectral Drift",
+            scenario={"set_point_k": 120},
+        ) in {"Passive", "Active", "Hybrid"}

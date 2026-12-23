@@ -11,6 +11,7 @@ Author: A Taylor
 
 import logging
 
+from src.dataset import SCENARIO_COLUMNS, clean_scenario
 from src.simulator import ThermalDriftSimulator, normalize_environment
 
 logger = logging.getLogger(__name__)
@@ -50,7 +51,11 @@ TOOL_SPECS = [
             "name": "classify_strategy",
             "description": (
                 "Predict the recommended mitigation strategy (Passive, Active, or "
-                "Hybrid) with a probability for each, using the trained XGBoost model."
+                "Hybrid) with a probability for each, using the trained XGBoost model. "
+                "The four category inputs are required. Also pass every scenario "
+                "value the user has stated (set point, uncontrolled temperature "
+                "limits, total dose, required stability): the right strategy "
+                "depends on them. Leave out any value the user has not given."
             ),
             "inputSchema": {
                 "json": {
@@ -60,6 +65,38 @@ TOOL_SPECS = [
                         "instrument": {"type": "string"},
                         "environment": {"type": "string"},
                         "thermal_effect": {"type": "string"},
+                        "set_point_k": {
+                            "type": "number",
+                            "description": "Chip operating temperature in Kelvin.",
+                        },
+                        "excursion_low_k": {
+                            "type": "number",
+                            "description": (
+                                "Coldest temperature the chip reaches when "
+                                "uncontrolled, in Kelvin."
+                            ),
+                        },
+                        "excursion_high_k": {
+                            "type": "number",
+                            "description": (
+                                "Warmest temperature the chip reaches when "
+                                "uncontrolled, in Kelvin."
+                            ),
+                        },
+                        "total_dose_krad": {
+                            "type": "number",
+                            "description": (
+                                "Mission total ionizing dose behind shielding, "
+                                "in krad(Si)."
+                            ),
+                        },
+                        "wavelength_stability_required": {
+                            "type": "number",
+                            "description": (
+                                "Fractional wavelength or phase stability the "
+                                "instrument needs, for example 5e-6."
+                            ),
+                        },
                     },
                     "required": ["material", "instrument", "environment", "thermal_effect"],
                 }
@@ -151,13 +188,22 @@ class ToolDispatcher:
         """Run the XGBoost classifier tool."""
         if self.classifier is None:
             return {"error": "Strategy classifier is not available."}
+        scenario = clean_scenario(tool_input)
+        # A model saved before the scenario inputs existed takes categories only.
+        accepted = getattr(self.classifier, "numeric_cols", SCENARIO_COLUMNS)
+        scenario = {name: value for name, value in scenario.items() if name in accepted}
         proba = self.classifier.predict_proba(
             tool_input["material"],
             tool_input["instrument"],
             normalize_environment(tool_input["environment"]),
             tool_input["thermal_effect"],
+            scenario=scenario,
         )
-        return {"predicted_strategy": max(proba, key=proba.get), "probabilities": proba}
+        return {
+            "predicted_strategy": max(proba, key=proba.get),
+            "probabilities": proba,
+            "scenario_inputs_used": list(scenario),
+        }
 
     def _search(self, tool_input):
         """Run the knowledge-store retrieval tool."""

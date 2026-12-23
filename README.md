@@ -44,7 +44,7 @@ This project pairs **deterministic physics** with an **agent that reasons over a
 | ☁️ **Bedrock Backend** | Managed foundation model via the Converse API | ✅ Live |
 | 🧠 **Open-Weight Backend** | Self-hosted Llama 3.3 / Qwen2.5 fine-tuned with QLoRA, served as GGUF | ✅ Live |
 | 📚 **Scenario Data Store** | Retrieves similar prior cases from the 40K-scenario knowledge base | ✅ Live |
-| 📊 **XGBoost Classifier** | Fast Passive / Active / Hybrid prediction with a probability for each | ✅ Live |
+| 📊 **XGBoost Classifier** | Passive / Active / Hybrid prediction from the scenario's categories and operating conditions | ✅ Live |
 | ☁️ **Cloud Advisor** | Multi-turn chat with per-user memory on Amazon Bedrock AgentCore with Amazon Ergo | ⏸️ Off until deployed |
 | 🖥️ **React + Vite Web App** | Interactive two-mode app (physics + agentic advisor) served by a FastAPI API | ✅ Live |
 | 🧪 **CI Pipeline** | Automated pytest across Python 3.10–3.13 plus web app tests and build on every push and PR | ✅ Live |
@@ -251,12 +251,29 @@ clf.load("results/strategy_classifier.pkl")
 
 proba = clf.predict_proba(
     material="Silicon",
-    instrument="Infrared Spectrometer",
+    instrument="Interferometer",
     environment="Mars Transit",
     thermal_effect="temperature-induced refractive index changes causing spectral drift",
 )
 print(proba)
-# {'Active': 0.32, 'Hybrid': 0.37, 'Passive': 0.31}
+# {'Active': 0.75, 'Hybrid': 0.23, 'Passive': 0.02}   from the four categories only
+
+# Add what you know about the operating conditions (any subset)
+proba = clf.predict_proba(
+    material="Silicon",
+    instrument="Interferometer",
+    environment="Mars Transit",
+    thermal_effect="temperature-induced refractive index changes causing spectral drift",
+    scenario={
+        "set_point_k": 299,                        # chip operating temperature, K
+        "excursion_low_k": 137,                    # coldest uncontrolled temperature, K
+        "excursion_high_k": 299,                   # warmest uncontrolled temperature, K
+        "total_dose_krad": 22,                     # total ionizing dose, krad(Si)
+        "wavelength_stability_required": 1.2e-7,   # fractional stability needed
+    },
+)
+print(proba)
+# {'Active': 0.97, 'Hybrid': 0.03, 'Passive': 0.00}   a tight stability need on a warm chip
 ```
 
 ### 4. The Agent — Tool-Grounded Recommendation
@@ -286,7 +303,17 @@ print(result["tool_calls"])    # every tool the agent invoked, with inputs + res
 bash scripts/build_index.sh
 ```
 
-Both artifacts are built from the pinned dataset revision. The classifier prints its report on an 80/20 holdout: about **68% accuracy**, against about 46% for always predicting the largest class. The four category inputs cannot do better than that, because within one combination of material, instrument, environment, and effect the right strategy still depends on the operating temperature, the excursion, the dose, and the stability the instrument needs.
+Both artifacts are built from the pinned dataset revision. The classifier prints its report on an 80/20 holdout:
+
+| Inputs given | Holdout accuracy |
+|---|:---:|
+| Always predict the largest class | 46% |
+| The four categories only | about 67% |
+| The four categories plus all five operating conditions | about 78% |
+
+The operating conditions are the chip set point, the coldest and warmest uncontrolled temperatures, the total ionizing dose, and the wavelength stability the instrument needs. Within one combination of material, instrument, environment, and effect, the right strategy still depends on them, so the categories alone stop at about 67%. Every one of them is optional: training also shows the model each row with these inputs hidden, so a prediction stays meaningful when only some are given, or none.
+
+Accuracy will not reach 100%. The label also depends on how well the passive design performs, which is sampled per row and is not an input, and 4% of labels are reassigned on purpose. The dataset's computed columns (`delta_n`, `thermal_strain`, `allowed_drift_k`, `passive_residual_k`, `decision_basis`) are deliberately not inputs: they largely determine the label.
 
 ---
 
@@ -308,7 +335,7 @@ pip install -r requirements-finetune.txt
 bash scripts/finetune_pipeline.sh
 ```
 
-Traces built from version 1 of the dataset are out of date: rerun the pipeline after rebuilding the artifacts. Each trace ends with the row's `strategy_description`, of which the dataset has 17, so a model fine-tuned on these traces alone will learn that answer structure.
+Traces built from version 1 of the dataset are out of date: rerun the pipeline after rebuilding the artifacts. Each trace states the row's operating conditions in the question and passes them to `classify_strategy`, so the fine-tuned model learns to do the same. Each trace ends with the row's `strategy_description`, of which the dataset has 17, so a model fine-tuned on these traces alone will learn that answer structure.
 
 | Stage | Module | Output |
 |-------|--------|--------|
@@ -467,13 +494,13 @@ A tool-using agent that runs a reason-act loop — requesting tools, feeding res
 `LocalToolBackend` runs a self-hosted, QLoRA-fine-tuned Llama 3.3 / Qwen2.5 model (exported to GGUF) behind an OpenAI-compatible endpoint, translating Bedrock Converse ↔ OpenAI tool-calling so it drops straight into the agent loop. The fine-tuning trio builds agentic SFT traces, runs 4-bit QLoRA, and merges + quantizes the adapter to GGUF.
 
 ### 🖥️ Web App (`app/`, `src/api.py`)
-A React + Vite single-page app written in TypeScript, with the same two modes as before: a **Physics Simulator** (material, environment, and ΔT override, with a risk scale and a log-scale material comparison chart) and an **AI Thermal Advisor** (the agent's recommendation plus an expandable trace of every tool call, including the classifier's probability distribution). It talks to a FastAPI layer with three endpoints: `GET /api/meta` (option lists and reference data), `POST /api/simulate`, and `POST /api/advise`. The API also serves the built app from `app/dist`, so production needs only one process.
+A React + Vite single-page app written in TypeScript, with the same two modes as before: a **Physics Simulator** (material, environment, and ΔT override, with a risk scale and a log-scale material comparison chart) and an **AI Thermal Advisor** (a scenario form with optional operating conditions, the agent's recommendation plus an expandable trace of every tool call, including the classifier's probability distribution). It talks to a FastAPI layer with three endpoints: `GET /api/meta` (option lists and reference data), `POST /api/simulate`, and `POST /api/advise`. The API also serves the built app from `app/dist`, so production needs only one process.
 
 ### ☁️ Cloud Advisor (`agentcore_app.py`, `src/cloud_agent.py`, `src/memory.py`)
 The optional multi-turn advisor. `agentcore_app.py` serves the AgentCore Runtime contract, `CloudAdvisor` recalls the user's notes, replays the conversation, runs the tool-use loop on Amazon Ergo, and stores the exchange; `AgentCoreMemory` wraps the short-term and long-term memory calls. The web API exposes it as `POST /api/chat` and `GET /api/chat/history`, both of which answer 404 until the three `AGENTCORE_*` variables are set.
 
 ### 📊 Strategy Classifier (`src/strategy_classifier.py`)
-XGBoost classifier predicting **Passive / Active / Hybrid** strategies from the material, instrument, environment, and thermal effect. The probabilities are the model's raw softmax output; no calibration step is applied. Exposed as the `classify_strategy` tool and usable standalone.
+XGBoost classifier predicting **Passive / Active / Hybrid** strategies from the material, instrument, environment, and thermal effect, plus any of five optional operating conditions (set point, uncontrolled temperature limits, dose, required stability). The probabilities are the model's raw softmax output; no calibration step is applied. Exposed as the `classify_strategy` tool and usable standalone.
 
 ---
 
