@@ -80,8 +80,24 @@ class TestMeta:
         assert "Jovian System" in data["environments"]
         assert len(data["instruments"]) == 4
         assert len(data["thermal_effects"]) == 4
-        assert data["material_properties"]["Silicon"]["dn_dT"] == pytest.approx(1.86e-4)
+        assert data["material_properties"]["Silicon"]["dn_dT"] == pytest.approx(1.87e-4)
         assert data["environment_delta_t"]["Jovian System"] == 180
+
+    def test_meta_offers_the_dataset_category_values(self, client):
+        """Form options should be values the classifier was trained on."""
+        data = client.get("/api/meta").json()
+        assert data["instruments"] == [
+            "Laser Altimeter (LIDAR)",
+            "Hyperspectral Spectrometer",
+            "Infrared Spectrometer",
+            "Interferometer",
+        ]
+        assert "Outer Solar System (beyond Saturn)" in data["environments"]
+        assert (
+            "temperature-induced refractive index changes causing spectral drift"
+            in data["thermal_effects"]
+        )
+        assert data["material_properties"]["Polymer"]["dn_dT"] < 0
 
     def test_agent_not_ready_for_bedrock_without_credentials(
         self, client, no_aws, monkeypatch
@@ -158,6 +174,54 @@ class TestAdvise:
         assert data["tool_calls"][0]["name"] == "simulate_thermal_drift"
         assert "Instrument: Spectrometer" in agent.last_query
         assert "Additional Context: Tight power budget" in agent.last_query
+
+    def test_scenario_values_reach_the_agent(self, client, monkeypatch):
+        """Given scenario values should be stated in the agent's query."""
+        agent = FakeAgent()
+        monkeypatch.setattr(api, "get_agent_provider", lambda: "local")
+        monkeypatch.setattr(api, "get_agent", lambda: agent)
+
+        response = client.post("/api/advise", json={
+            **SCENARIO,
+            "set_point_k": 138,
+            "excursion_high_k": 284.5,
+            "total_dose_krad": 200,
+            "wavelength_stability_required": 5.7e-6,
+        })
+        assert response.status_code == 200
+        assert "Chip set point: 138 K" in agent.last_query
+        assert "Warmest uncontrolled temperature: 284.5 K" in agent.last_query
+        assert "Total ionizing dose: 200 krad(Si)" in agent.last_query
+        assert "Required fractional wavelength stability: 5.7e-06" in agent.last_query
+        assert "Coldest uncontrolled temperature" not in agent.last_query
+
+    def test_scenario_values_are_optional(self, client, monkeypatch):
+        """Without scenario values the query should hold the four categories only."""
+        agent = FakeAgent()
+        monkeypatch.setattr(api, "get_agent_provider", lambda: "local")
+        monkeypatch.setattr(api, "get_agent", lambda: agent)
+
+        assert client.post("/api/advise", json=SCENARIO).status_code == 200
+        assert "set point" not in agent.last_query.lower()
+        assert "dose" not in agent.last_query.lower()
+
+    @pytest.mark.parametrize("values", [
+        {"set_point_k": -5},
+        {"set_point_k": 0},
+        {"total_dose_krad": -1},
+        {"wavelength_stability_required": 0},
+        {"wavelength_stability_required": 2},
+        {"excursion_low_k": 300, "excursion_high_k": 100},
+        {"set_point_k": 50, "excursion_low_k": 90},
+        {"set_point_k": 350, "excursion_high_k": 300},
+        {"set_point_k": "cold"},
+    ])
+    def test_impossible_scenario_values_are_rejected(self, client, monkeypatch, values):
+        """Values that cannot describe a chip should fail validation."""
+        monkeypatch.setattr(api, "get_agent_provider", lambda: "local")
+        monkeypatch.setattr(api, "get_agent", lambda: FakeAgent())
+        response = client.post("/api/advise", json={**SCENARIO, **values})
+        assert response.status_code == 422
 
     def test_blank_context_is_omitted_from_query(self, client, monkeypatch):
         """Whitespace-only context should not add a context line."""

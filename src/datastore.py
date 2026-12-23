@@ -14,7 +14,6 @@ Author: A Taylor
 
 import argparse
 import logging
-import os
 from pathlib import Path
 
 import joblib
@@ -27,7 +26,16 @@ logger = logging.getLogger(__name__)
 # Columns combined into the searchable text for each scenario.
 TEXT_COLUMNS = ["instrument", "material_name", "environment_location", "thermal_effect"]
 # Columns surfaced back to the agent in retrieval results.
-RESULT_COLUMNS = TEXT_COLUMNS + ["strategy_type", "strategy_recommendation"]
+# The scenario values show the conditions under which each strategy was chosen.
+RESULT_COLUMNS = TEXT_COLUMNS + [
+    "strategy_type",
+    "strategy_description",
+    "set_point_k",
+    "excursion_low_k",
+    "excursion_high_k",
+    "total_dose_krad",
+    "wavelength_stability_required",
+]
 
 
 class ThermalDataStore:
@@ -202,25 +210,22 @@ class ThermalDataStore:
         return self
 
     @classmethod
-    def from_huggingface(cls, dataset_name=None, split="train"):
+    def from_huggingface(cls, dataset_name=None, split="train", revision=None):
         """Build a data store directly from a HuggingFace dataset.
 
         Args:
             dataset_name: HuggingFace dataset identifier. Defaults to the
                 HF_DATASET env var or the project default.
             split: Dataset split to load.
+            revision: Dataset commit to load. Defaults to HF_DATASET_REVISION
+                or the revision pinned in src/dataset.py.
 
         Returns:
             A built ThermalDataStore.
         """
-        from datasets import load_dataset  # optional/heavy dependency
+        from src.dataset import load_scenarios  # lazy: needs the datasets library
 
-        name = dataset_name or os.getenv(
-            "HF_DATASET", "Taylor658/deep-space-optical-chip-thermal-dataset"
-        )
-        logger.info("Loading dataset from HuggingFace: %s", name)
-        df = load_dataset(name, split=split).to_pandas()
-        return cls().build(df)
+        return cls().build(load_scenarios(dataset_name, revision=revision, split=split))
 
 
 if __name__ == "__main__":
@@ -229,9 +234,11 @@ if __name__ == "__main__":
         description="Build the thermal scenario data store. Author: A Taylor"
     )
     parser.add_argument("--dataset", type=str, default=None, help="HuggingFace dataset id")
+    parser.add_argument("--revision", type=str, default=None,
+                        help="Dataset commit (defaults to the pinned revision)")
     parser.add_argument("--save_path", type=str, default="results/thermal_datastore.pkl")
     args = parser.parse_args()
 
-    store = ThermalDataStore.from_huggingface(args.dataset)
+    store = ThermalDataStore.from_huggingface(args.dataset, revision=args.revision)
     store.save(args.save_path)
     logger.info("Done — data store saved to %s", args.save_path)

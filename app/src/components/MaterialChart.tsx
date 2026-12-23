@@ -22,8 +22,9 @@ export function MaterialChart({ properties, highlighted }: Props) {
       <figcaption>
         <h3>Material properties comparison</h3>
         <p className="chart__note">
-          Thermo-optic coefficient (dn/dT) and thermal expansion coefficient (α), both in K⁻¹, on
-          a log scale.
+          Thermo-optic coefficient (dn/dT) and thermal expansion coefficient (α), both in K⁻¹.
+          Bars show the magnitude on a log scale; a negative dn/dT means the index falls as the
+          chip warms.
         </p>
       </figcaption>
 
@@ -34,7 +35,8 @@ export function MaterialChart({ properties, highlighted }: Props) {
             <div className="chart__bars">
               {SERIES.map((series) => {
                 const value = values[series.key]
-                const width = logFraction(value, MIN_EXP, MAX_EXP) * 100
+                // A coefficient can be negative; the bar shows its size.
+                const width = logFraction(Math.abs(value), MIN_EXP, MAX_EXP) * 100
                 return (
                   <div key={series.key} className="bar">
                     <span className="bar__series">{series.label}</span>

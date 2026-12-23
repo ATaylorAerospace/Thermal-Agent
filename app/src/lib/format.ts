@@ -19,7 +19,7 @@ function superscript(exponent: number): string {
     .join('')
 }
 
-/** Format a number in scientific notation, e.g. 1.86e-4 -> "1.86×10⁻⁴". */
+/** Format a number in scientific notation, e.g. 1.87e-4 -> "1.87×10⁻⁴". */
 export function formatSci(value: number, digits = 2): string {
   if (value === 0) return '0'
   const [mantissa, exponent] = value.toExponential(digits).split('e')
@@ -41,6 +41,11 @@ export function logFraction(value: number, minExp: number, maxExp: number): numb
   return Math.min(1, Math.max(0, fraction))
 }
 
+/** Capitalize the first letter of a label, leaving the rest as written. */
+export function sentenceCase(label: string): string {
+  return label.charAt(0).toUpperCase() + label.slice(1)
+}
+
 export function formatPercent(probability: number): string {
   return `${(probability * 100).toFixed(1)}%`
 }
@@ -57,4 +62,15 @@ export function readProbabilities(value: unknown): Array<[string, number]> | nul
   )
   if (entries.length === 0) return null
   return entries.sort((a, b) => b[1] - a[1])
+}
+
+/**
+ * Read an optional numeric form field. Blank means "not given" (undefined);
+ * text that is not a finite number is null, so the caller can flag it.
+ */
+export function parseOptionalNumber(text: string): number | undefined | null {
+  const trimmed = text.trim()
+  if (trimmed === '') return undefined
+  const value = Number(trimmed)
+  return Number.isFinite(value) ? value : null
 }

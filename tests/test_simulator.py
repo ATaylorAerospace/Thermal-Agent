@@ -12,6 +12,7 @@ from src.simulator import (
     ENVIRONMENT_DELTA_T,
     MATERIAL_PROPERTIES,
     ThermalDriftSimulator,
+    normalize_environment,
 )
 
 
@@ -104,3 +105,47 @@ class TestThermalDriftSimulator:
             simulator.classify_risk(math.nan, 0.0)
         with pytest.raises(ValueError, match="finite numbers"):
             simulator.classify_risk(0.0, math.inf)
+
+    def test_material_constants_match_dataset_sources(self):
+        """Constants should be the sourced room-temperature values of dataset v2."""
+        expected = {
+            "Silicon": (1.87e-4, 2.556e-6),
+            "Silicon Nitride": (2.45e-5, 3.27e-6),
+            "Polymer": (-1.21e-4, 5.2e-5),
+            "Indium Phosphide": (2.02e-4, 4.6e-6),
+        }
+        assert set(MATERIAL_PROPERTIES) == set(expected)
+        for material, (dn_dt, alpha) in expected.items():
+            assert MATERIAL_PROPERTIES[material]["dn_dT"] == pytest.approx(dn_dt)
+            assert MATERIAL_PROPERTIES[material]["alpha"] == pytest.approx(alpha)
+
+    def test_negative_thermo_optic_coefficient_is_rated_by_magnitude(self, simulator):
+        """The polymer's index falls as it warms; risk must follow the magnitude."""
+        result = simulator.evaluate("Polymer", "Mars Transit", delta_T=1)
+        assert result["delta_n"] == pytest.approx(-1.21e-4)
+        assert simulator.classify_risk(-0.06, 0.0) == simulator.classify_risk(0.06, 0.0)
+        assert simulator.classify_risk(-0.06, 0.0) == "Critical"
+
+    def test_polymer_is_critical_in_every_environment(self, simulator):
+        """A 52 ppm/K expansion exceeds the strain threshold at every default swing."""
+        for environment in simulator.get_all_environments():
+            assert simulator.evaluate("Polymer", environment)["risk"] == "Critical"
+
+    def test_environment_names_match_dataset(self, simulator):
+        """Environment names should be the dataset's environment_location values."""
+        assert simulator.get_all_environments() == [
+            "Near Earth Deep Space",
+            "Mars Transit",
+            "Jovian System",
+            "Outer Solar System (beyond Saturn)",
+        ]
+
+    def test_earlier_environment_name_is_still_accepted(self, simulator):
+        """The pre-v2 name should resolve to the dataset's name."""
+        assert normalize_environment("Outer Solar System") == (
+            "Outer Solar System (beyond Saturn)"
+        )
+        assert normalize_environment("Mars Transit") == "Mars Transit"
+        result = simulator.evaluate("Silicon", "Outer Solar System")
+        assert result["environment"] == "Outer Solar System (beyond Saturn)"
+        assert result["delta_T"] == 240

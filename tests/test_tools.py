@@ -135,3 +135,90 @@ class TestToolDispatcher:
             {"material": "Silicon", "environment": "Mars Transit", "delta_T": 275},
         )
         assert res["delta_T"] == 275.0
+
+    def test_classify_resolves_earlier_environment_name(self):
+        """The classifier should receive the dataset's environment name."""
+
+        class RecordingClassifier:
+            def predict_proba(
+                self, material, instrument, environment, thermal_effect, scenario=None
+            ):
+                self.environment = environment
+                return {"Passive": 0.2, "Active": 0.3, "Hybrid": 0.5}
+
+        classifier = RecordingClassifier()
+        result = ToolDispatcher(classifier=classifier).dispatch(
+            "classify_strategy",
+            {"material": "Silicon", "instrument": "Interferometer",
+             "environment": "Outer Solar System", "thermal_effect": "Spectral Drift"},
+        )
+        assert classifier.environment == "Outer Solar System (beyond Saturn)"
+        assert result["predicted_strategy"] == "Hybrid"
+
+    def test_classify_passes_scenario_inputs(self):
+        """Stated scenario values should reach the classifier; junk should not."""
+
+        class RecordingClassifier:
+            numeric_cols = [
+                "set_point_k", "excursion_low_k", "excursion_high_k",
+                "total_dose_krad", "wavelength_stability_required",
+            ]
+
+            def predict_proba(
+                self, material, instrument, environment, thermal_effect, scenario=None
+            ):
+                self.scenario = scenario
+                return {"Passive": 0.2, "Active": 0.3, "Hybrid": 0.5}
+
+        classifier = RecordingClassifier()
+        result = ToolDispatcher(classifier=classifier).dispatch(
+            "classify_strategy",
+            {
+                "material": "Silicon", "instrument": "Interferometer",
+                "environment": "Mars Transit", "thermal_effect": "Spectral Drift",
+                "set_point_k": 138, "total_dose_krad": "200",
+                "excursion_low_k": None, "excursion_high_k": "warm",
+                "delta_n": 0.01,
+            },
+        )
+        assert classifier.scenario == {"set_point_k": 138.0, "total_dose_krad": 200.0}
+        assert result["scenario_inputs_used"] == ["set_point_k", "total_dose_krad"]
+
+    def test_classify_drops_inputs_an_older_model_does_not_take(self):
+        """A model saved without scenario inputs should be sent categories only."""
+
+        class CategoryOnlyClassifier:
+            numeric_cols = []
+
+            def predict_proba(
+                self, material, instrument, environment, thermal_effect, scenario=None
+            ):
+                self.scenario = scenario
+                return {"Passive": 0.6, "Active": 0.3, "Hybrid": 0.1}
+
+        classifier = CategoryOnlyClassifier()
+        result = ToolDispatcher(classifier=classifier).dispatch(
+            "classify_strategy",
+            {"material": "Silicon", "instrument": "Interferometer",
+             "environment": "Mars Transit", "thermal_effect": "Spectral Drift",
+             "set_point_k": 138},
+        )
+        assert classifier.scenario == {}
+        assert result["scenario_inputs_used"] == []
+
+    def test_classify_schema_offers_only_statable_inputs(self):
+        """The tool must not accept the dataset's computed, label-revealing columns."""
+        spec = next(
+            t["toolSpec"] for t in ToolDispatcher().tool_specs
+            if t["toolSpec"]["name"] == "classify_strategy"
+        )
+        schema = spec["inputSchema"]["json"]
+        assert schema["required"] == [
+            "material", "instrument", "environment", "thermal_effect",
+        ]
+        for name in ("set_point_k", "excursion_low_k", "excursion_high_k",
+                     "total_dose_krad", "wavelength_stability_required"):
+            assert schema["properties"][name]["type"] == "number"
+        for leaked in ("delta_n", "thermal_strain", "allowed_drift_k",
+                       "passive_residual_k", "decision_basis"):
+            assert leaked not in schema["properties"]

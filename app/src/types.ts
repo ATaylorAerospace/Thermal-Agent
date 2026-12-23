@@ -44,7 +44,20 @@ export interface AdviseRequest {
   environment: string
   thermal_effect: string
   additional_context: string
+  /** Optional scenario values; the classifier uses whichever are given. */
+  set_point_k?: number
+  excursion_low_k?: number
+  excursion_high_k?: number
+  total_dose_krad?: number
+  wavelength_stability_required?: number
 }
+
+export type ScenarioField =
+  | 'set_point_k'
+  | 'excursion_low_k'
+  | 'excursion_high_k'
+  | 'total_dose_krad'
+  | 'wavelength_stability_required'
 
 export interface StoredMessage {
   role: 'user' | 'assistant'

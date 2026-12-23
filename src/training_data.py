@@ -24,10 +24,12 @@ from sklearn.model_selection import train_test_split
 
 from src.agent import SYSTEM_PROMPT
 from src.backends import bedrock_tools_to_openai
+from src.dataset import clean_scenario, describe_scenario, load_scenarios
 from src.simulator import (
     ENVIRONMENT_DELTA_T,
     MATERIAL_PROPERTIES,
     ThermalDriftSimulator,
+    normalize_environment,
 )
 from src.tools import TOOL_SPECS
 
@@ -39,20 +41,27 @@ _SIMULATOR = ThermalDriftSimulator()
 
 def _build_query(row):
     """Construct the user scenario prompt for a dataset row."""
-    return (
+    query = (
         f"Instrument: {row.get('instrument', 'N/A')}\n"
         f"Material: {row.get('material_name', 'N/A')}\n"
         f"Environment: {row.get('environment_location', 'N/A')}\n"
         f"Thermal Effect: {row.get('thermal_effect', 'N/A')}\n"
-        "What thermal mitigation strategy should be used and why?"
     )
+    # State the scenario values the row has, so the classifier call that
+    # passes them is grounded in the user's message.
+    for line in describe_scenario(row):
+        query += line + "\n"
+    return query + "What thermal mitigation strategy should be used and why?"
 
 
 def _simulate_result(row):
     """Compute the physics tool result, tolerating unknown inputs."""
     material = row.get("material_name")
     environment = row.get("environment_location")
-    if material in MATERIAL_PROPERTIES and environment in ENVIRONMENT_DELTA_T:
+    if (
+        material in MATERIAL_PROPERTIES
+        and normalize_environment(environment) in ENVIRONMENT_DELTA_T
+    ):
         return _SIMULATOR.evaluate(material, environment)
     return {"error": "Unknown material or environment for simulator."}
 
@@ -69,14 +78,20 @@ def _classify_result(row, classifier=None):
     """
     if classifier is not None:
         try:
+            scenario = clean_scenario(row)
             proba = classifier.predict_proba(
                 row.get("material_name"),
                 row.get("instrument"),
                 row.get("environment_location"),
                 row.get("thermal_effect"),
+                scenario=scenario,
             )
             predicted = max(proba, key=proba.get)
-            return {"predicted_strategy": predicted, "probabilities": proba}
+            return {
+                "predicted_strategy": predicted,
+                "probabilities": proba,
+                "scenario_inputs_used": list(scenario),
+            }
         except Exception as exc:  # noqa: BLE001
             logger.debug("Classifier inference failed (%s); using synthesized fallback", exc)
     # Synthesized fallback — biased toward the labeled strategy.
@@ -86,7 +101,11 @@ def _classify_result(row, classifier=None):
         true_strategy = "Hybrid"
     others = [s for s in strategies if s != true_strategy]
     proba = {true_strategy: 0.7, others[0]: 0.18, others[1]: 0.12}
-    return {"predicted_strategy": true_strategy, "probabilities": proba}
+    return {
+        "predicted_strategy": true_strategy,
+        "probabilities": proba,
+        "scenario_inputs_used": list(clean_scenario(row)),
+    }
 
 
 def _search_query(row):
@@ -123,7 +142,7 @@ def _search_result(row, datastore=None):
 
 def _final_answer(row, sim_result):
     """Build the grounded final assistant message."""
-    recommendation = row.get("strategy_recommendation")
+    recommendation = row.get("strategy_description")
     strategy = row.get("strategy_type", "Hybrid")
     risk = sim_result.get("risk", "elevated")
     if recommendation:
@@ -225,6 +244,7 @@ def build_example(row, classifier=None, datastore=None,
                     "instrument": row.get("instrument"),
                     "environment": row.get("environment_location"),
                     "thermal_effect": row.get("thermal_effect"),
+                    **clean_scenario(row),
                 }),
             },
         },
@@ -274,9 +294,14 @@ def _batch_classify_results(df, classifier):
     except Exception as exc:  # noqa: BLE001
         logger.warning("Batch classification failed (%s); using per-row path", exc)
         return None
+    rows = df.to_dict(orient="records")
     return [
-        {"predicted_strategy": max(p, key=p.get), "probabilities": p}
-        for p in probas
+        {
+            "predicted_strategy": max(p, key=p.get),
+            "probabilities": p,
+            "scenario_inputs_used": list(clean_scenario(row)),
+        }
+        for p, row in zip(probas, rows)
     ]
 
 
@@ -364,6 +389,7 @@ def run(
     dataset_name=None,
     classifier_path=None,
     index_path=None,
+    revision=None,
 ):
     """Build train/validation SFT JSONL from the HuggingFace dataset.
 
@@ -378,14 +404,9 @@ def run(
         dataset_name: HuggingFace dataset id (defaults to env/project default).
         classifier_path: Path to a saved StrategyClassifier pickle.
         index_path: Path to a saved ThermalDataStore pickle.
+        revision: Dataset commit (defaults to the pinned revision).
     """
-    from datasets import load_dataset  # optional/heavy dependency
-
-    name = dataset_name or os.getenv(
-        "HF_DATASET", "Taylor658/deep-space-optical-chip-thermal-dataset"
-    )
-    logger.info("Loading dataset from HuggingFace: %s", name)
-    df = load_dataset(name, split="train").to_pandas()
+    df = load_scenarios(dataset_name, revision=revision)
     if limit is not None:
         df = df.head(limit)
 
@@ -424,6 +445,8 @@ if __name__ == "__main__":
     parser.add_argument("--val_ratio", type=float, default=0.1)
     parser.add_argument("--limit", type=int, default=None, help="Cap rows (for quick runs)")
     parser.add_argument("--dataset", type=str, default=None)
+    parser.add_argument("--revision", type=str, default=None,
+                        help="Dataset commit (defaults to the pinned revision)")
     parser.add_argument("--classifier_path", type=str, default=None,
                         help="Path to saved StrategyClassifier pickle")
     parser.add_argument("--index_path", type=str, default=None,
@@ -437,4 +460,5 @@ if __name__ == "__main__":
         dataset_name=args.dataset,
         classifier_path=args.classifier_path,
         index_path=args.index_path,
+        revision=args.revision,
     )

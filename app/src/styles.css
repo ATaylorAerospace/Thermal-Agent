@@ -217,13 +217,36 @@ code {
   font-weight: 600;
 }
 
+.fieldset {
+  display: grid;
+  gap: 0.9rem;
+  margin: 0;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.6rem;
+  min-width: 0;
+}
+
+.fieldset legend {
+  padding: 0 0.4rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.fieldset__note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
 .field small {
   color: var(--muted);
   font-size: 0.85rem;
 }
 
 select,
-textarea {
+textarea,
+input[type='text'] {
   width: 100%;
   padding: 0.6rem 0.7rem;
   border: 1px solid var(--border);
@@ -237,7 +260,8 @@ textarea {
   resize: vertical;
 }
 
-textarea::placeholder {
+textarea::placeholder,
+input[type='text']::placeholder {
   color: var(--muted);
   opacity: 0.75;
 }

@@ -18,6 +18,8 @@ function describeError(body: unknown, status: number): string {
     if (Array.isArray(detail)) {
       return detail
         .map((item) => (item && typeof item === 'object' && 'msg' in item ? String(item.msg) : ''))
+        // Pydantic prefixes a validator's own message with its error type.
+        .map((message) => message.replace(/^Value error, /, ''))
         .filter(Boolean)
         .join('; ')
     }

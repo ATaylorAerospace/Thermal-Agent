@@ -31,7 +31,7 @@ def sample_df():
         "environment_location": np.random.choice(environments, n),
         "thermal_effect": np.random.choice(effects, n),
         "strategy_type": np.random.choice(strategies, n),
-        "strategy_recommendation": ["Use a multi-layer thermal control approach."] * n,
+        "strategy_description": ["Use a multi-layer thermal control approach."] * n,
     })
 
 
@@ -117,3 +117,28 @@ class TestThermalDataStore:
         """Non-positive chunk_size in query_batch should raise ValueError."""
         with pytest.raises(ValueError, match="chunk_size must be a positive integer"):
             built_store.query_batch(["Silicon"], top_k=2, chunk_size=0)
+
+    def test_results_include_mitigation_text(self, built_store):
+        """Retrieval results should carry the dataset's strategy_description."""
+        hit = built_store.query("Silicon Mars", top_k=1)[0]
+        assert hit["strategy_description"] == "Use a multi-layer thermal control approach."
+
+    def test_results_include_scenario_values(self, sample_df):
+        """Version 2 scenario values should be returned and stay JSON-serializable."""
+        import json
+
+        df = sample_df.copy()
+        df["set_point_k"] = 138.0
+        df["excursion_low_k"] = 138.0
+        df["excursion_high_k"] = 284.0
+        df["total_dose_krad"] = 200.0
+        df["wavelength_stability_required"] = 5.7e-6
+        df["delta_n"] = -0.00582  # computed column: must not be surfaced
+        hit = ThermalDataStore().build(df).query("Silicon Mars", top_k=1)[0]
+
+        assert hit["set_point_k"] == 138.0
+        assert hit["excursion_high_k"] == 284.0
+        assert hit["total_dose_krad"] == 200.0
+        assert hit["wavelength_stability_required"] == pytest.approx(5.7e-6)
+        assert "delta_n" not in hit
+        json.dumps(hit)

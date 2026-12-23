@@ -6,31 +6,53 @@ Author: A Taylor
 
 import math
 
+# Room-temperature values near 1550 nm, as used by version 2 of the dataset.
+# The dataset evaluates each coefficient at the chip's operating temperature;
+# the simulator keeps one constant per material.
 MATERIAL_PROPERTIES: dict[str, dict[str, float]] = {
     "Silicon": {
-        "dn_dT": 1.86e-4,
-        "alpha": 2.6e-6,
+        "dn_dT": 1.87e-4,  # NASA GSFC CHARMS, Frey et al. 2006, 1.5 um at 295 K
+        "alpha": 2.556e-6,  # Middelmann et al. 2015, 293 K
     },
     "Silicon Nitride": {
-        "dn_dT": 2.45e-5,
-        "alpha": 8.0e-7,
+        "dn_dT": 2.45e-5,  # Arbabi and Goddard, Opt. Lett. 38, 3878 (2013)
+        "alpha": 3.27e-6,  # Appl. Opt. 51, 7229 (2012), thin film
     },
+    # SU-8 is the reference polymer. Its index falls as it warms.
     "Polymer": {
-        "dn_dT": 1.1e-4,
-        "alpha": 2.2e-6,
+        "dn_dT": -1.21e-4,  # Polymers 16, 2297 (2024)
+        "alpha": 5.2e-5,  # 52 ppm/K
     },
     "Indium Phosphide": {
-        "dn_dT": 3.4e-4,
+        "dn_dT": 2.02e-4,  # Della Corte et al., Appl. Phys. Lett. 77, 1614 (2000)
         "alpha": 4.6e-6,
     },
 }
 
+# Keys match the dataset's environment_location values.
 ENVIRONMENT_DELTA_T: dict[str, int] = {
     "Near Earth Deep Space": 120,
     "Mars Transit": 150,
     "Jovian System": 180,
-    "Outer Solar System": 240,
+    "Outer Solar System (beyond Saturn)": 240,
 }
+
+# Earlier names that are still accepted as input.
+ENVIRONMENT_ALIASES: dict[str, str] = {
+    "Outer Solar System": "Outer Solar System (beyond Saturn)",
+}
+
+
+def normalize_environment(environment: str) -> str:
+    """Return the dataset's name for an environment.
+
+    Args:
+        environment: Environment name, possibly an earlier alias.
+
+    Returns:
+        The canonical name, or the input unchanged if it is not an alias.
+    """
+    return ENVIRONMENT_ALIASES.get(environment, environment)
 
 
 class ThermalDriftSimulator:
@@ -111,6 +133,9 @@ class ThermalDriftSimulator:
     def classify_risk(self, delta_n: float, strain: float) -> str:
         """Classify thermal risk based on refractive index shift and strain.
 
+        Only the magnitudes matter, so a negative shift is rated like a
+        positive one of the same size.
+
         Args:
             delta_n: Refractive index shift.
             strain: Mechanical strain.
@@ -140,12 +165,15 @@ class ThermalDriftSimulator:
         Args:
             material: Material name.
             environment: Environment name (used to look up default delta_T).
+                An earlier alias is replaced by the dataset's name.
             delta_T: Optional temperature change override in Kelvin.
 
         Returns:
             Dict with keys: material, environment, delta_T, delta_n, strain,
-            risk, recommended_strategy_hint.
+            risk, recommended_strategy_hint. delta_n is negative for a
+            material whose index falls as it warms.
         """
+        environment = normalize_environment(environment)
         if delta_T is None:
             if environment not in ENVIRONMENT_DELTA_T:
                 raise ValueError(
